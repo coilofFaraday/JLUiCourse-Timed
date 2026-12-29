@@ -1,5 +1,10 @@
 # 变更记录
 
+## 未发布 · Windows 本机 MCP
+
+- 增加可选 stdio 服务、同用户命名管道和独立的控制开关，详见 [MCP.md](MCP.md)。
+- 复用桌面登录、课程、收藏和选课逻辑。新增协议、管道、模拟查询、定时、停止与重复启动测试。
+
 ## 2026-12-29 · 定时版首次源码整理
 
 基线为 [wzyyyyyyy/JLUiCourse 的 8f33337](https://github.com/wzyyyyyyy/JLUiCourse/commit/8f333378f844c3142a9ae4105d99d3c1573226e0)。以下为 2026 年 12 月 28 至 29 日的修改。

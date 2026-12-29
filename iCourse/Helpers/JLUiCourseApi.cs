@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 
 namespace iCourse.Helpers;
 
-public class JLUiCourseApi(
+public partial class JLUiCourseApi(
     Logger logger,
     UserCredentials credentials,
     IDialogService dialogs,
@@ -44,6 +44,22 @@ public class JLUiCourseApi(
 
     public async Task LoginAsync(string username_, string password_)
     {
+        if (LoginInProgress) return;
+        LoginInProgress = true;
+        try { await LoginCoreAsync(username_, password_); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            messenger.Send(new SystemBannerMessage("登录失败，请检查网络后重试。", SystemBannerSeverity.Error));
+        }
+        finally { LoginInProgress = false; }
+    }
+
+    private async Task LoginCoreAsync(string username_, string password_)
+    {
+        lastPage = [];
+        availableBatches = [];
+        batch = null!;
+        token = string.Empty;
         client = new Http(TimeSpan.FromSeconds(5), logger);
         username = username_;
         password = password_;
@@ -99,24 +115,27 @@ public class JLUiCourseApi(
         }
     }
 
-    public async Task SetBatchIdAsync(BatchInfo batch)
+    public Task SetBatchIdAsync(BatchInfo batch) => ApplyBatchAsync(batch, CancellationToken.None, singleAttempt: false);
+
+    private async Task ApplyBatchAsync(BatchInfo batch, CancellationToken ct, bool singleAttempt = true)
     {
         client.SetOrigin("https://icourses.jlu.edu.cn");
         client.SetReferer("https://icourses.jlu.edu.cn/xsxk/profile/index.html");
         client.AddHeader("Authorization", token);
-        var response = await client.HttpPostAsync("xsxk/elective/user", new FormUrlEncodedContent(new Dictionary<string, string>
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             {"batchId", batch.batchId}
-        }));
+        });
+        var previous = this.batch;
+        this.batch = null!;
+        lastPage = [];
+        var response = singleAttempt
+            ? await client.PostOnceAsync("xsxk/elective/user", form, ct)
+            : await client.HttpPostAsync("xsxk/elective/user", form);
         var json = JObject.Parse(response);
-        if (json["code"]?.ToObject<int>() == 200)
+        if (json["code"]?.ToObject<int>() != 200)
         {
-            this.batch = batch;
-            credentials.LastBatchId = batch.batchId;
-            logger.WriteLine("选课批次设置成功");
-        }
-        else
-        {
+            this.batch = previous;
             var message = json["msg"]?.ToString() ?? "服务器未返回原因";
             logger.WriteLine("设置选课批次失败");
             messenger.Send(new SystemBannerMessage(
@@ -126,9 +145,14 @@ public class JLUiCourseApi(
         }
 
         client.SetReferer("https://icourses.jlu.edu.cn/xsxk/profile/index.html");
-        await client.HttpGetAsync("xsxk/elective/grablessons?batchId=" + batch.batchId);
+        var path = "xsxk/elective/grablessons?batchId=" + Uri.EscapeDataString(batch.batchId);
+        if (singleAttempt) await client.GetOnceAsync(path, ct);
+        else await client.HttpGetAsync(path);
+        this.batch = batch;
+        credentials.LastBatchId = batch.batchId;
+        logger.WriteLine("选课批次设置成功");
         messenger.Send(new SetBatchFinishedMessage(batch));
-        KeepOnline();
+        if (Interlocked.Exchange(ref keepAliveStarted, 1) == 0) KeepOnline();
     }
 
     private volatile SelectionSchedule? activeSchedule;
@@ -321,7 +345,7 @@ public class JLUiCourseApi(
             messenger.Send(new SystemBannerMessage(
                 "验证码错误，请重新输入",
                 SystemBannerSeverity.Warning));
-            await LoginAsync(username, password);
+            await LoginCoreAsync(username, password);
             return;
         }
 
@@ -334,6 +358,7 @@ public class JLUiCourseApi(
             messenger.Send(new LoginSuccessMessage());
 
             var batchInfos = GetBatchInfo(json);
+            availableBatches = batchInfos;
             if (credentials.AutoSelectBatch && !string.IsNullOrEmpty(credentials.LastBatchId))
             {
                 var matchedBatch = batchInfos.FirstOrDefault(batchInfo => batchInfo.batchId == credentials.LastBatchId);

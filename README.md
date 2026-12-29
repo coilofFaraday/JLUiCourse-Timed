@@ -7,13 +7,18 @@
 
 > 请仅在学校允许的范围内使用本人账号。启用定时会授权客户端在目标时刻对当前批次的收藏课程发起真实选课请求。使用前请逐项核对收藏、批次和时间。不要同时运行多个客户端或外部点击任务。
 
+## 本机 MCP
+
+Windows 版可选启用 [MCP 接口](MCP.md)，在已打开的主窗口中查课、收藏、切换批次、定时或立即选课并跟踪结果。接口默认关闭，控制权限需单独开启。使用时请保持主窗口运行。
+
 ## 从源码运行
 
 安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，在 Windows PowerShell 中执行以下命令。
 
 ```powershell
-git clone https://github.com/coilofFaraday/JLUiCourse-Timed.git
+git clone --branch feat/local-mcp https://github.com/coilofFaraday/JLUiCourse-Timed.git
 Set-Location JLUiCourse-Timed
+$env:AVALONIA_TELEMETRY_OPTOUT = "1"
 dotnet run --project iCourse/iCourse.csproj -c Release -p:RuntimeIdentifiers=win-x64
 ```
 

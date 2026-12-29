@@ -151,7 +151,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     public ObservableCollection<CourseSelectionStatusItem> CourseStatuses { get; } = [];
 
-    public bool CanStartSelection => AreAfterLoginButtonsVisible && !IsSelectionRunning;
+    public bool CanStartSelection => BatchReady && !IsSelectionRunning && !McpBusy;
 
     public bool IsBannerInfo => BannerSeverity == SystemBannerSeverity.Info;
 

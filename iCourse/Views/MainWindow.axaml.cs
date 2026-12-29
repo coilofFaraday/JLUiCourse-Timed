@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. GPLv3, see LICENSE.txt.
 using Avalonia.Controls;
 using iCourse.Services;
 using iCourse.ViewModels;
@@ -12,6 +13,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            if (DataContext is MainWindowViewModel vm) vm.McpEnabled = false;
+        };
         Opened += async (_, _) => await ShowDisclaimerWindowAsync();
     }
 

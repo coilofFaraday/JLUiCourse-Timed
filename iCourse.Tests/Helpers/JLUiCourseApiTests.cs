@@ -14,6 +14,29 @@ namespace iCourse.Tests.Helpers;
 public sealed class JLUiCourseApiTests
 {
     [Fact]
+    public async Task McpCatalogLimitsFavoritesToLatestResultsAndHidesSecrets()
+    {
+        var handler = new StaticResponseHandler("""
+            {"code":200,"data":{"rows":[{"KCM":"Sample","KXH":"01","SKJS":"teacher","XQ":"campus","YPSJDD":"time",
+            "KCXZ":"选修","JXBID":"J1","secretVal":"hidden-value"}]}}
+            """);
+        using var fixture = CreateFixture(handler);
+        var api = fixture.Api;
+        var add = new McpRequest("add_favorite", "J1", true);
+        Assert.False((await api.CatalogAsync(add, default)).Ok);
+        var page = await api.CatalogAsync(new("search_courses", "Sam\"ple"), default);
+        Assert.True(page.Ok);
+        var payload = System.Text.Json.JsonSerializer.Serialize(page.Data);
+        Assert.Contains("Sample", payload);
+        Assert.DoesNotContain("hidden-value", payload);
+        Assert.DoesNotContain("test-token", payload);
+        Assert.False((await api.CatalogAsync(add with { Confirm = false }, default)).Ok);
+        Assert.True((await api.CatalogAsync(add, default)).Ok);
+        Assert.False((await api.CatalogAsync(add, default)).Ok);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
     public async Task SetBatchIdAsync_BusinessFailurePreservesBatchAndDoesNotInitializeSelection()
     {
         var handler = new StaticResponseHandler("{\"code\":500,\"msg\":\"该批次尚未开放\"}");

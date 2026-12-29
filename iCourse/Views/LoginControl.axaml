@@ -37,5 +37,14 @@
             Height="32"
             IsVisible="{Binding AreAfterLoginButtonsVisible}"
             Command="{Binding QueryCoursesCommand}" />
+    <StackPanel Spacing="4" IsVisible="{Binding SupportsMcp}">
+      <CheckBox Content="启用本机 MCP" Foreground="White"
+                IsChecked="{Binding McpEnabled, Mode=TwoWay}" />
+      <CheckBox Content="允许 MCP 控制" Foreground="White"
+                IsVisible="{Binding McpEnabled}" IsChecked="{Binding McpControlEnabled, Mode=TwoWay}" />
+      <TextBlock Foreground="#AEE9E1" FontSize="12" TextWrapping="Wrap"
+                 IsVisible="{Binding McpEnabled}" Text="同账户的程序可查课程与收藏。允许控制后可登录、切换批次、收藏、立即或定时选课和停止。关闭接口不撤销已有计划。" />
+      <TextBlock Foreground="#FF9696" TextWrapping="Wrap" Text="{Binding McpStatus}" />
+    </StackPanel>
   </StackPanel>
 </UserControl>

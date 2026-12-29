@@ -136,6 +136,23 @@ internal sealed class Http : HttpClient
         }, token);
     }
 
+    internal async Task GetOnceAsync(string path, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        ApplyDynamicHeaders(request);
+        using var response = await SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+    }
+
+    internal async Task<string> PostOnceAsync(string path, HttpContent content, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
+        ApplyDynamicHeaders(request);
+        using var response = await SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(token);
+    }
+
     private void ApplyDynamicHeaders(HttpRequestMessage request)
     {
         string? originSnapshot;

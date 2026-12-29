@@ -363,6 +363,89 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
         Assert.True(viewModel.CanStartSelection);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task McpEnforcesDesktopPermissionAndOwnsOneRun(bool scheduled)
+    {
+        var (vm, messenger, api) = CreateViewModel();
+        vm.McpPipeName = "test-" + Guid.NewGuid().ToString("N");
+        const string target = "2099-12-30 08:59:40";
+        var request = scheduled ? new McpRequest("arm_schedule", target, true)
+            : new McpRequest("start_selection", Confirm: true);
+        Assert.False((await vm.HandleMcpAsync(request)).Ok);
+        vm.McpEnabled = true;
+        api.HoldStartOpen();
+        try
+        {
+            Assert.False((await vm.HandleMcpAsync(request)).Ok);
+            vm.McpControlEnabled = true;
+            Assert.False((await vm.HandleMcpAsync(request)).Ok);
+            messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "batch" }));
+            Assert.False((await vm.HandleMcpAsync(request with { Confirm = false })).Ok);
+            Assert.True((await vm.HandleMcpAsync(new("set_mode", "scavenge", true))).Ok);
+            Assert.True(vm.IsScavengeMode);
+            Assert.True((await vm.HandleMcpAsync(request)).Ok);
+            Assert.False((await vm.HandleMcpAsync(request)).Ok);
+            Assert.False((await vm.HandleMcpAsync(new("set_mode", "rush", true))).Ok);
+            Assert.True(vm.IsSelectionRunning);
+            Assert.Equal(scheduled, vm.IsArmed);
+            if (scheduled)
+            {
+                Assert.False((await vm.HandleMcpAsync(new("cancel_schedule", "2099-12-30 08:59:41", true))).Ok);
+                Assert.False((await vm.HandleMcpAsync(new("stop_selection", Confirm: true))).Ok);
+                Assert.True((await vm.HandleMcpAsync(new("cancel_schedule", target, true))).Ok);
+            }
+            else
+            {
+                Assert.Equal(1, api.StartCallCount);
+                Assert.True((await vm.HandleMcpAsync(new("stop_selection", Confirm: true))).Ok);
+            }
+            Assert.Equal(1, api.StopCallCount);
+        }
+        finally
+        {
+            vm.McpEnabled = false;
+            api.CompleteStart();
+        }
+        Assert.False(vm.McpControlEnabled);
+    }
+
+    [Fact]
+    public Task McpPipeDispatchesToUiAndNeverReturnsCredentials() => app.Run(async () =>
+    {
+        var (vm, messenger, api) = CreateViewModel();
+        vm.Username = "private-login";
+        vm.Password = "private-password";
+        vm.McpPipeName = "test-" + Guid.NewGuid().ToString("N");
+        messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "batch" }));
+        api.HoldStartOpen();
+        vm.McpEnabled = true;
+        try
+        {
+            var server = new McpServer(req => McpBridge.SendAsync(req, vm.McpPipeName));
+            await server.HandleAsync("""{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-11-25"}}""");
+            await server.HandleAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            const string status = """{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"get_status"}}""";
+            const string start = """{"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"start_selection","arguments":{"confirm":true}}}""";
+            var reply = await server.HandleAsync(status);
+            Assert.Contains("idle", reply);
+            Assert.DoesNotContain("private-", reply);
+            Assert.Contains("\"isError\":true", await server.HandleAsync(start));
+            Assert.Equal(0, api.StartCallCount);
+            vm.McpControlEnabled = true;
+            Assert.Contains("\"isError\":false", await server.HandleAsync(start));
+            Assert.Contains("running", await server.HandleAsync(status));
+            Assert.Contains("\"isError\":true", await server.HandleAsync(start));
+            Assert.Equal(1, api.StartCallCount);
+        }
+        finally
+        {
+            vm.McpEnabled = false;
+            api.CompleteStart();
+        }
+    });
+
     [Fact]
     public void EmptyRun_HasZeroProgressAndHiddenProgressBar()
     {
