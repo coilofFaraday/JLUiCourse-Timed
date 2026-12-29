@@ -34,13 +34,19 @@
 | `add_favorite` | `courseId` | 是 | 收藏最近查询页中的一门课，使用返回的 `id` |
 | `list_favorites` | 无 | 否 | 读取当前批次的收藏 |
 | `set_mode` | `mode` | 是 | `rush` 抢课或 `scavenge` 捡漏 |
-| `arm_schedule` | `target` | 是 | 启用一次定时，约提前 3 秒读取当时的全部收藏 |
+| `arm_schedule` | `target` | 是 | 启用一次定时，按桌面设置预读全部收藏（默认提前 3 秒） |
 | `cancel_schedule` | 原 `target` | 是 | 取消目标时间匹配的待执行计划 |
 | `start_selection` | 无 | 是 | 立即对当前批次的全部收藏发起真实选课 |
 | `stop_selection` | 无 | 是 | 请求停止后续尝试，已发请求仍可能成功，不会退课 |
 | `get_results` | 无 | 否 | 返回最近一轮各门课的状态、尝试数与耗时 |
 
 例如调用 `preview_schedule` 时传入 `{"target":"2099-12-30 08:59:40"}`。该例仅预览，不会设置定时。查询时可向 `search_courses` 传入 `{"keyword":"哲学","page":1}`。拒绝未声明的参数，切勿在对话中填写密码或令牌。
+
+## 定时参数
+
+在桌面窗口选择「定时设置」并保存。调用 `get_status` 可读取 `scheduleSettings`，包括迟到容忍秒数 `lateToleranceSeconds`（默认 180）、预读提前秒数 `prefetchSeconds`（默认 3）、自动校时开关 `networkSync`、校时提前秒数 `syncLeadSeconds` 和校时所需最短剩余秒数 `minSyncSeconds`。
+
+`arm_schedule` 采用已保存的参数，只接受未来的目标时间。计划到点后若尚未首次发送，且仍在容忍时段内，准备好后立即发送。等待时仍可用原目标时间调用 `cancel_schedule`。详见[定时设置](README.md#定时设置)。
 
 ## 运行与断开
 

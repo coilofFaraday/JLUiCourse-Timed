@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:iCourse.Views"
         x:Class="iCourse.Views.MainWindow"
-        Title="iCourse · 定时版（自动校时）"
+        Title="iCourse · 定时版"
         Width="1060"
         Height="630"
         MinWidth="900"
@@ -57,7 +57,7 @@
       <views:LoginControl />
     </ScrollViewer>
 
-    <Grid Grid.Column="1"
+    <Grid Grid.Column="1" IsVisible="{Binding !EditingSchedule}"
           RowDefinitions="Auto,Auto,Auto,*,Auto"
           Margin="20,0,0,0">
       <Grid Grid.Row="0"
@@ -104,8 +104,13 @@
       <Border Grid.Row="2" CornerRadius="9" Background="#203541"
               BorderBrush="#365662" BorderThickness="1" Padding="15,12" Margin="0,0,0,12">
         <Grid RowDefinitions="Auto,Auto,Auto,Auto" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" RowSpacing="8">
-          <TextBlock Grid.ColumnSpan="3" Text="定时选课   /   北京时间" FontWeight="SemiBold"
-                     FontSize="16" Foreground="#AEE9E1" />
+          <StackPanel Grid.ColumnSpan="2" Spacing="3">
+            <TextBlock Text="定时选课   /   北京时间" FontWeight="SemiBold" FontSize="16" Foreground="#AEE9E1" />
+            <TextBlock Text="{Binding TimingSummary}" FontSize="12" TextWrapping="Wrap" Foreground="#D5E4EF" />
+          </StackPanel>
+          <Button Grid.Column="2" Content="定时设置" Padding="10,5" VerticalAlignment="Center"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding !IsSelectionRunning}" Command="{Binding OpenScheduleSettingsCommand}" />
           <TextBox Grid.Row="1" Text="{Binding ScheduleText, Mode=TwoWay}"
                    PlaceholderText="yyyy-MM-dd HH:mm:ss" FontSize="16" VerticalContentAlignment="Center"
                    IsEnabled="{Binding !IsSelectionRunning}" MinWidth="205" />
@@ -193,6 +198,53 @@
                    Minimum="0"
                    Maximum="100"
                    Value="{Binding ProgressValue}" />
+    </Grid>
+    <Grid Grid.Column="1" Margin="20,0,0,0" RowDefinitions="Auto,*,Auto"
+          IsVisible="{Binding EditingSchedule}">
+      <StackPanel Spacing="5" Margin="0,0,0,12">
+        <TextBlock Text="定时设置" Foreground="#F5F7FA" FontSize="22" FontWeight="SemiBold" />
+        <TextBlock Text="时间单位为秒。保存后对新建的桌面和 MCP 计划生效。" Foreground="#B8C0CC" />
+      </StackPanel>
+      <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="14" Margin="0,0,10,0">
+          <Border CornerRadius="9" Background="#203541" Padding="16">
+            <Grid ColumnDefinitions="*,110" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="10">
+              <TextBlock Text="最大迟到容忍时间" FontWeight="SemiBold" Foreground="#AEE9E1" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Name="ToleranceField" Text="{Binding ToleranceInput, Mode=TwoWay}"
+                       AutomationProperties.Name="最大迟到容忍时间（秒）" />
+              <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Foreground="#D5E4EF" FontSize="13"
+                         Text="1–86400 秒。仅限制首次发送。延迟不足该时长时立即启动，到期仍未首发则取消。" />
+              <TextBlock Grid.Row="2" Text="提前读取收藏" FontWeight="SemiBold" Foreground="#AEE9E1" VerticalAlignment="Center" />
+              <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding PrefetchInput, Mode=TwoWay}"
+                       AutomationProperties.Name="提前读取收藏（秒）" />
+              <TextBlock Grid.Row="3" Grid.ColumnSpan="2" TextWrapping="Wrap" Foreground="#D5E4EF" FontSize="13"
+                         Text="0–120 秒。填 0 表示到点再读。预读不会提前提交选课。" />
+            </Grid>
+          </Border>
+          <Border CornerRadius="9" Background="#2B3038" Padding="16">
+            <StackPanel Spacing="8">
+              <CheckBox Content="自动网络校时" Foreground="#F5F7FA" IsChecked="{Binding SyncEnabledInput, Mode=TwoWay}" />
+              <Grid IsEnabled="{Binding SyncEnabledInput}" ColumnDefinitions="*,110" ColumnSpacing="10"
+                    RowDefinitions="Auto,Auto,Auto" RowSpacing="7">
+                <TextBlock Text="提前校时" Foreground="#F5F7FA" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding SyncLeadInput, Mode=TwoWay}" AutomationProperties.Name="提前校时（秒）" />
+                <TextBlock Grid.Row="1" Text="校时所需最短剩余时间" Foreground="#F5F7FA" VerticalAlignment="Center" />
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding MinSyncInput, Mode=TwoWay}"
+                         AutomationProperties.Name="校时所需最短剩余时间（秒）" />
+                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" TextWrapping="Wrap" Foreground="#B8C0CC" FontSize="13"
+                           Text="提前 4–3600 秒校时，至少比预读早 4 秒。若剩余时间不足或离预读不到 3 秒，将按本机时间计时。" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+      <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10" Margin="0,12,0,0">
+        <TextBlock Text="{Binding SettingsError}" Foreground="#FFB2A8" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="恢复默认" Command="{Binding ResetScheduleSettingsCommand}" />
+        <Button Grid.Column="2" Content="取消" Command="{Binding CloseScheduleSettingsCommand}" />
+        <Button Grid.Column="3" Content="保存设置" Command="{Binding SaveScheduleSettingsCommand}"
+                Background="#99E4CE" Foreground="#112D2B" FontWeight="SemiBold" />
+      </Grid>
     </Grid>
   </Grid>
 </Window>

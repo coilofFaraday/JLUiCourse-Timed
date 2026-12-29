@@ -90,7 +90,7 @@ public sealed class NetworkClockTests
         await plan.ReleaseAsync(default);
         await plan.LockClockAsync(default, Read);
         Assert.Equal(1,calls);
-        clock.Stamp += TimeSpan.FromSeconds(1).Ticks;
+        clock.Stamp += TimeSpan.FromSeconds(180).Ticks;
         Assert.False(plan.InWindow);
     }
 
@@ -101,8 +101,57 @@ public sealed class NetworkClockTests
         var plan = new SelectionSchedule(Start.AddSeconds(30),clock);
         await plan.LockClockAsync(default, (_,_) => Task.FromResult(new ClockAnchor(Start,0,"ok")));
         clock.BlockWall = true;
-        clock.Stamp = TimeSpan.FromMinutes(2).Ticks;
+        clock.Stamp = TimeSpan.FromSeconds(210).Ticks;
         await Assert.ThrowsAsync<MissedStartException>(()=>plan.ReleaseAsync(default));
+    }
+
+    [Theory]
+    [InlineData(89,true)]
+    [InlineData(179,true)]
+    [InlineData(180,false)]
+    public async Task LateWakeBeforeClockSyncUsesTheSameDeadline(int late,bool allowed)
+    {
+        var clock = new AdjustableClock();
+        var plan = new SelectionSchedule(Start.AddSeconds(30),clock);
+        clock.Wall = Start.AddSeconds(30 + late);
+        int calls = 0;
+        Task<ClockAnchor> Read(TimeProvider _, CancellationToken ct) { calls++; throw new SocketException(); }
+        if (allowed)
+        {
+            await plan.LockClockAsync(default, Read);
+            await plan.ReleaseAsync(default);
+            Assert.True(plan.InWindow);
+        }
+        else await Assert.ThrowsAsync<MissedStartException>(() => plan.LockClockAsync(default, Read));
+        Assert.Equal(0,calls);
+    }
+
+    [Theory]
+    [InlineData(90, true)]
+    [InlineData(180, false)]
+    public async Task LateWakeAfterClockLockUsesCustomTolerance(int delay, bool allowed)
+    {
+        var clock = new AdjustableClock();
+        var plan = new SelectionSchedule(Start.AddSeconds(30), clock,
+            new ScheduleOptions { LateToleranceSeconds = 100 });
+        await plan.LockClockAsync(default, (_,_) => Task.FromResult(new ClockAnchor(Start,0,"ok")));
+        clock.BlockWall = true;
+        clock.Stamp = TimeSpan.FromSeconds(delay + 30).Ticks;
+        if (allowed) await plan.ReleaseAsync(default);
+        else await Assert.ThrowsAsync<MissedStartException>(() => plan.ReleaseAsync(default));
+    }
+
+    [Fact]
+    public async Task DisabledSyncDoesNotCallTimeServers()
+    {
+        var clock = new AdjustableClock();
+        var plan = new SelectionSchedule(Start.AddSeconds(80), clock,
+            new ScheduleOptions { NetworkSync = false, PrefetchSeconds = 8 });
+        int calls = 0;
+        var message = await plan.LockClockAsync(default, (_,_) => { calls++; throw new SocketException(); });
+        Assert.Equal(0, calls);
+        Assert.Equal(TimeSpan.FromSeconds(8), plan.SyncLead);
+        Assert.Contains("已关闭", message);
     }
 
     [Theory]

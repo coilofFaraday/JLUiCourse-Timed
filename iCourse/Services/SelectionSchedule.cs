@@ -3,10 +3,14 @@ using System.Globalization;
 
 namespace iCourse.Services;
 
-internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider clock)
+internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider clock, ScheduleOptions? settings = null)
 {
     public static readonly TimeSpan Beijing = TimeSpan.FromHours(8);
-    public static readonly TimeSpan Lead = TimeSpan.FromSeconds(3);
+    public ScheduleOptions Options { get; } = (settings ?? new ScheduleOptions()).Validated();
+    public TimeSpan Lead => TimeSpan.FromSeconds(Options.PrefetchSeconds);
+    public TimeSpan SyncLead => Options.NetworkSync ? TimeSpan.FromSeconds(Options.SyncLeadSeconds) : Lead;
+    private TimeSpan Tolerance => TimeSpan.FromSeconds(Options.LateToleranceSeconds);
+    public TimeSpan UntilExpiry => Remaining + Tolerance;
     public const string Format = "yyyy-MM-dd HH:mm:ss";
 
     public static bool TryParse(string? value, out DateTimeOffset result)
@@ -21,7 +25,6 @@ internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider cloc
 
     public DateTimeOffset Target => target;
     private volatile ClockAnchor? anchor;
-    public static readonly TimeSpan SyncLead = TimeSpan.FromSeconds(30);
     public DateTimeOffset Now => (anchor?.Read(clock) ?? clock.GetUtcNow()).ToOffset(Beijing);
 
     public async Task<string> LockClockAsync(CancellationToken token,
@@ -29,10 +32,13 @@ internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider cloc
     {
         token.ThrowIfCancellationRequested();
         if (anchor is { } locked) return locked.Status;
-        var local = ClockAnchor.Capture(clock, "距离目标不足 12 秒，按本机时间计时");
+        var local = ClockAnchor.Capture(clock, Options.NetworkSync
+            ? "已接近或到达目标，跳过网络校时，按本机时间计时"
+            : "自动校时已关闭，按本机时间计时");
         var left = target - local.Utc;
-        if (left <= TimeSpan.Zero) throw new MissedStartException();
-        if (left < TimeSpan.FromSeconds(12))
+        if (left <= -Tolerance) throw new MissedStartException();
+        if (!Options.NetworkSync || left < TimeSpan.FromSeconds(Options.MinSyncSeconds) ||
+            left < Lead + TimeSpan.FromSeconds(3))
             anchor = local;
         else
         {
@@ -51,7 +57,7 @@ internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider cloc
     }
     public TimeSpan Remaining => target - Now;
     public bool InWindow => IsOnTime(Now);
-    public bool IsOnTime(DateTimeOffset time) => time >= target && time < target.AddSeconds(1);
+    public bool IsOnTime(DateTimeOffset time) => time >= target && time - target < Tolerance;
 
     // Shared by the prepared requests. Only the final few milliseconds use a CPU.
     public Task ReleaseAsync(CancellationToken token) => Task.Run(async () =>
@@ -63,7 +69,11 @@ internal sealed class SelectionSchedule(DateTimeOffset target, TimeProvider cloc
         {
             token.ThrowIfCancellationRequested();
             if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds > 60)
-                throw new MissedStartException();
+            {
+                // A long deschedule is not itself a missed deadline.
+                await WaitUntilAsync(TimeSpan.Zero, null, token).ConfigureAwait(false);
+                break;
+            }
             Thread.SpinWait(64);
         }
         token.ThrowIfCancellationRequested();

@@ -25,13 +25,13 @@ public partial class MainWindowViewModel : ObservableObject
     private string scheduleText = string.Empty;
 
     [ObservableProperty]
-    private string scheduleStatus = "未启用  ·  到点按提前 3 秒读取的收藏选课";
+    private string scheduleStatus = "尚未启用定时";
 
     [ObservableProperty]
     private bool isArmed;
 
     [ObservableProperty]
-    private string clockStatus = "提前 30 秒自动校时，随后本地计时";
+    private string clockStatus = "可手动测试网络时间源";
 
     [RelayCommand]
     private async Task CheckClock()
@@ -45,7 +45,7 @@ public partial class MainWindowViewModel : ObservableObject
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (!IsSelectionRunning) ClockStatus = "校时测试失败，定时将重新检测";
+            if (!IsSelectionRunning) ClockStatus = "校时测试失败，请检查网络";
         }
     }
 
@@ -115,7 +115,8 @@ public partial class MainWindowViewModel : ObservableObject
         IDialogService dialogs,
         IUiDispatcher dispatcher,
         IMessenger messenger,
-        CourseSelectionModeState? selectionMode = null)
+        CourseSelectionModeState? selectionMode = null,
+        ScheduleSettingsStore? settingsStore = null)
     {
         this.api = api;
         this.credentials = credentials;
@@ -123,6 +124,7 @@ public partial class MainWindowViewModel : ObservableObject
         this.dispatcher = dispatcher;
         this.selectionMode = selectionMode ?? new CourseSelectionModeState();
 
+        LoadScheduleSettings(settingsStore);
         IsScavengeMode = this.selectionMode.IsScavenge;
 
         AutoLogin = credentials.AutoLogin;
@@ -151,7 +153,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     public ObservableCollection<CourseSelectionStatusItem> CourseStatuses { get; } = [];
 
-    public bool CanStartSelection => BatchReady && !IsSelectionRunning && !McpBusy;
+    public bool CanStartSelection => BatchReady && !IsSelectionRunning && !McpBusy && !EditingSchedule;
 
     public bool IsBannerInfo => BannerSeverity == SystemBannerSeverity.Info;
 
@@ -219,7 +221,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         try
         {
-            if (target.HasValue) await api.ScheduleAsync(target.Value);
+            if (target.HasValue) await api.ScheduleAsync(target.Value, options);
             else await api.StartSelectClassAsync();
         }
         finally
@@ -230,7 +232,7 @@ public partial class MainWindowViewModel : ObservableObject
                 if (IsArmed)
                 {
                     ScheduleStatus = "定时已解除  ·  未提交选课";
-                    ClockStatus = "再次启用时将重新校时";
+                    ClockStatus = "再次启用时将应用当前定时设置";
                 }
                 IsArmed = false;
                 Interlocked.Exchange(ref startInProgress, 0);

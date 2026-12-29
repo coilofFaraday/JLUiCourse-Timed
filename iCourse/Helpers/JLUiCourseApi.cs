@@ -161,8 +161,8 @@ public partial class JLUiCourseApi(
 
     public Task StartSelectClassAsync() => RunAsync(null);
 
-    public Task ScheduleAsync(DateTimeOffset target) =>
-        RunAsync(new SelectionSchedule(target.ToOffset(SelectionSchedule.Beijing), TimeProvider.System));
+    public Task ScheduleAsync(DateTimeOffset target, ScheduleOptions? options = null) =>
+        RunAsync(new SelectionSchedule(target.ToOffset(SelectionSchedule.Beijing), TimeProvider.System, options));
 
     private void Notify(string text, bool waiting = true) =>
         messenger.Send(new ScheduleNotice(text, waiting));
@@ -188,14 +188,17 @@ public partial class JLUiCourseApi(
                 if (schedule.Remaining <= TimeSpan.Zero) throw new MissedStartException();
                 void Countdown(TimeSpan left) =>
                     Notify($"已设定 {schedule.Target:MM-dd HH:mm:ss}  ·  剩余 {Math.Ceiling(left.TotalSeconds):N0} 秒");
-                messenger.Send(new ClockStatusMessage("计划在目标前 30 秒校时"));
-                await schedule.WaitUntilAsync(SelectionSchedule.SyncLead, Countdown, runToken).ConfigureAwait(false);
-                messenger.Send(new ClockStatusMessage("正在核对时间源…"));
+                messenger.Send(new ClockStatusMessage(schedule.Options.NetworkSync
+                    ? $"计划在目标前 {schedule.Options.SyncLeadSeconds} 秒校时"
+                    : "自动校时已关闭，按本机时间计时"));
+                await schedule.WaitUntilAsync(schedule.SyncLead, Countdown, runToken).ConfigureAwait(false);
+                if (schedule.Options.NetworkSync)
+                    messenger.Send(new ClockStatusMessage("正在核对时间源…"));
                 var syncStatus = await schedule.LockClockAsync(runToken).ConfigureAwait(false);
                 messenger.Send(new ClockStatusMessage(syncStatus));
                 logger.WriteLine(syncStatus);
-                await schedule.WaitUntilAsync(SelectionSchedule.Lead, Countdown, runToken).ConfigureAwait(false);
-                if (schedule.Remaining <= TimeSpan.FromSeconds(-1)) throw new MissedStartException();
+                await schedule.WaitUntilAsync(schedule.Lead, Countdown, runToken).ConfigureAwait(false);
+                if (schedule.UntilExpiry <= TimeSpan.Zero) throw new MissedStartException();
                 Notify("正在读取收藏并检查登录状态…");
             }
 
@@ -203,7 +206,11 @@ public partial class JLUiCourseApi(
             var stamp = System.Diagnostics.Stopwatch.GetTimestamp();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(runToken);
             if (schedule is not null)
-                deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, schedule.Remaining.TotalMilliseconds + 1000)));
+            {
+                var budget = schedule.UntilExpiry;
+                if (budget <= TimeSpan.Zero) throw new MissedStartException();
+                deadline.CancelAfter(budget);
+            }
             var courses = await GetFavoriteCoursesAsync(deadline.Token, schedule is not null).ConfigureAwait(false);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             var readMs = System.Diagnostics.Stopwatch.GetElapsedTime(stamp).TotalMilliseconds;
@@ -221,7 +228,7 @@ public partial class JLUiCourseApi(
 
             if (schedule is not null)
             {
-                if (schedule.Remaining > SelectionSchedule.Lead || schedule.Remaining <= TimeSpan.FromSeconds(-1))
+                if (schedule.UntilExpiry <= TimeSpan.Zero)
                     throw new MissedStartException();
                 Notify($"已就绪  ·  {courses.Count} 门收藏  ·  读取耗时 {readMs:F0} ms  ·  等待 {schedule.Target:HH:mm:ss}");
             }
@@ -257,7 +264,7 @@ public partial class JLUiCourseApi(
         catch (MissedStartException)
         {
             messenger.Send(new CourseSelectionRunStartedMessage([]));
-            messenger.Send(new SystemBannerMessage("已错过目标秒或系统时间变动，未补发。", SystemBannerSeverity.Warning));
+            messenger.Send(new SystemBannerMessage("已错过允许的启动时间，未提交选课。", SystemBannerSeverity.Warning));
         }
         catch (OperationCanceledException) when (!runToken.IsCancellationRequested && schedule is not null)
         {

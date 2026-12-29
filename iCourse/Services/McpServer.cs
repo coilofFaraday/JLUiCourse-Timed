@@ -66,7 +66,7 @@ internal sealed class McpServer(Func<McpRequest, Task<McpReply>> send)
 
     private static readonly ToolSpec[] Specs =
     [
-        new("get_status", "查看批次就绪、MCP 权限、模式、定时和进度计数。"),
+        new("get_status", "查看批次就绪、MCP 权限、模式、定时设置和进度计数。"),
         new("preview_schedule", "离线检查北京时间 yyyy-MM-dd HH:mm:ss，换算 UTC，不启用定时。", "target"),
         new("test_clock", "通过 NTP 测试时间源，不修改系统时间。"),
         new("request_login", "用桌面窗口中已填写的账号启动登录，需用户在窗口完成验证码。不要传入凭据。", Write: true),
@@ -76,7 +76,7 @@ internal sealed class McpServer(Func<McpRequest, Task<McpReply>> send)
         new("add_favorite", "将最近一页搜索结果中的 courseId 加入当前批次收藏。", "courseId", true),
         new("list_favorites", "查看当前批次的收藏。提交前请与用户核对列表。"),
         new("set_mode", "设置模式，mode 为 rush 或 scavenge。", "mode", true),
-        new("arm_schedule", "按北京时间 yyyy-MM-dd HH:mm:ss 定时选课，约提前 3 秒读取当前批次的全部收藏。", "target", true),
+        new("arm_schedule", "按北京时间 yyyy-MM-dd HH:mm:ss 定时选课，预读、校时及迟到容忍时间沿用桌面定时设置。", "target", true),
         new("cancel_schedule", "取消匹配的等待中计划，target 为原北京时间。", "target", true),
         new("start_selection", "立即对当前批次所有收藏发起真实选课。仅在用户核对后调用。", Write: true),
         new("stop_selection", "停止正在进行的尝试，不能撤回已发送请求或退课。", Write: true),

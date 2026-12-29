@@ -483,6 +483,77 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
     }
 
     [Fact]
+    public async Task SettingsSaveRestoreAndFlowToMcp()
+    {
+        var root = Directory.CreateTempSubdirectory("schedule-");
+        var store = new ScheduleSettingsStore(new FakeAppPaths(root.FullName));
+        var (vm, _, _) = CreateViewModel(store: store);
+        vm.OpenScheduleSettingsCommand.Execute(null);
+        Assert.Equal("180", vm.ToleranceInput);
+        vm.ToleranceInput = "0";
+        vm.SaveScheduleSettingsCommand.Execute(null);
+        Assert.True(vm.EditingSchedule);
+        Assert.NotEmpty(vm.SettingsError);
+        Assert.Equal(180, store.Load().LateToleranceSeconds);
+        vm.ToleranceInput = "45";
+        vm.PrefetchInput = "6";
+        vm.SyncLeadInput = "50";
+        vm.MinSyncInput = "15";
+        vm.SaveScheduleSettingsCommand.Execute(null);
+        Assert.False(vm.EditingSchedule);
+
+        var (next, messenger, api) = CreateViewModel(store: store);
+        Assert.Contains("45 秒", next.TimingSummary);
+        Assert.False(next.IsArmed);
+        Assert.Empty(next.ScheduleText);
+        next.OpenScheduleSettingsCommand.Execute(null);
+        Assert.Equal("15", next.MinSyncInput);
+        next.ResetScheduleSettingsCommand.Execute(null);
+        Assert.Equal("180", next.ToleranceInput);
+        next.CloseScheduleSettingsCommand.Execute(null);
+        Assert.Equal(45, store.Load().LateToleranceSeconds);
+        var expected = new ScheduleOptions { LateToleranceSeconds=45, PrefetchSeconds=6,
+            SyncLeadSeconds=50, MinSyncSeconds=15 };
+        Assert.Equal(expected, store.Load());
+        next.McpPipeName = "test-" + Guid.NewGuid().ToString("N");
+        next.McpEnabled = true;
+        next.McpControlEnabled = true;
+        messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "batch" }));
+        api.HoldStartOpen();
+        try
+        {
+            var status = await next.HandleMcpAsync(new("get_status"));
+            Assert.Contains("\"lateToleranceSeconds\":45", System.Text.Json.JsonSerializer.Serialize(status.Data));
+            Assert.True((await next.HandleMcpAsync(new("arm_schedule", "2099-11-30 08:00:00", true))).Ok);
+            Assert.Equal(expected, api.ScheduledOptions);
+            next.OpenScheduleSettingsCommand.Execute(null);
+            Assert.False(next.EditingSchedule);
+            Assert.True((await next.HandleMcpAsync(new("cancel_schedule", "2099-11-30 08:00:00", true))).Ok);
+        }
+        finally
+        {
+            next.McpEnabled = false;
+            api.CompleteStart();
+            File.Delete(Path.Combine(root.FullName, "schedule.json"));
+            root.Delete();
+        }
+    }
+
+    [Fact]
+    public void Settings_CorruptFileFallsBackWithoutArming()
+    {
+        var root = Directory.CreateTempSubdirectory("schedule-");
+        var file = Path.Combine(root.FullName, "schedule.json");
+        File.WriteAllText(file, "{");
+        var (vm, _, _) = CreateViewModel(store: new ScheduleSettingsStore(new FakeAppPaths(root.FullName)));
+        Assert.True(vm.IsBannerWarning);
+        Assert.Contains("180 秒", vm.TimingSummary);
+        Assert.False(vm.IsArmed);
+        File.Delete(file);
+        root.Delete();
+    }
+
+    [Fact]
     public Task Schedule_ButtonsReachableInSmallWindow() => app.Run(() =>
     {
         var (vm, messenger, api) = CreateViewModel();
@@ -498,6 +569,26 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
                 .OfType<Avalonia.Controls.Button>().ToArray();
             var arm = Assert.Single(buttons, b => b.Content as string == "启用定时");
             var cancel = Assert.Single(buttons, b => b.Content as string == "取消定时");
+            var settings = Assert.Single(buttons, b => b.Content as string == "定时设置");
+            Assert.True(settings.IsEffectivelyEnabled);
+            settings.Command!.Execute(null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var save = Assert.Single(buttons, b => b.Content as string == "保存设置");
+            Assert.True(save.IsEffectivelyVisible);
+            Assert.True(save.Bounds.Width > 30);
+            var field = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window)
+                .OfType<Avalonia.Controls.TextBox>().Single(b => b.Name == "ToleranceField");
+            Assert.Equal("180", field.Text);
+            field.Text = "64";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal("64", vm.ToleranceInput);
+            save.Command!.Execute(null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.False(vm.EditingSchedule);
+            Assert.Contains("64 秒", vm.TimingSummary);
+            Assert.True(arm.IsEffectivelyVisible);
             Assert.False(arm.IsEffectivelyEnabled);
             messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "b" }));
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
@@ -510,6 +601,8 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
             arm.Command!.Execute(null);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.True(cancel.IsEffectivelyEnabled);
+            Assert.False(settings.IsEffectivelyEnabled);
+            Assert.Equal(64, api.ScheduledOptions?.LateToleranceSeconds);
             Assert.False(arm.IsEffectivelyEnabled);
             cancel.Command!.Execute(null);
             Assert.Equal(1, api.StopCallCount);
@@ -520,7 +613,8 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
 
     private static (MainWindowViewModel ViewModel, WeakReferenceMessenger Messenger, FakeApi Api) CreateViewModel(
         FakeApi? api = null,
-        IUiDispatcher? dispatcher = null)
+        IUiDispatcher? dispatcher = null,
+        ScheduleSettingsStore? store = null)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -534,7 +628,8 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
             credentials,
             new FakeDialogService(),
             dispatcher,
-            messenger);
+            messenger,
+            settingsStore: store ?? new ScheduleSettingsStore(new FakeAppPaths(root)));
 
         return (viewModel, messenger, api);
     }
@@ -592,8 +687,10 @@ public sealed class MainWindowViewModelTests(HeadlessFixture app)
         public Task SetBatchIdAsync(BatchInfo batch) => Task.CompletedTask;
 
         public DateTimeOffset? ScheduledAt { get; private set; }
-        public Task ScheduleAsync(DateTimeOffset target)
+        public ScheduleOptions? ScheduledOptions { get; private set; }
+        public Task ScheduleAsync(DateTimeOffset target, ScheduleOptions? options = null)
         {
+            ScheduledOptions = options;
             ScheduledAt = target;
             return StartSelectClassAsync();
         }

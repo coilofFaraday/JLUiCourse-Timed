@@ -66,6 +66,14 @@ public partial class MainWindowViewModel
                 controlEnabled = McpControlEnabled,
                 state = IsArmed ? "waiting" : IsSelectionRunning ? "running" : "idle",
                 target = IsArmed ? ScheduleText : null,
+                scheduleSettings = new
+                {
+                    lateToleranceSeconds = options.LateToleranceSeconds,
+                    prefetchSeconds = options.PrefetchSeconds,
+                    networkSync = options.NetworkSync,
+                    syncLeadSeconds = options.SyncLeadSeconds,
+                    minSyncSeconds = options.MinSyncSeconds
+                },
                 total = TotalCount, running = RunningCount, succeeded = SucceededCount, failed = FailedCount
             });
 
@@ -78,6 +86,7 @@ public partial class MainWindowViewModel
         bool read = request.Tool is "list_favorites" or "search_courses" or "test_clock";
         if (!read && (!McpControlEnabled || !request.Confirm))
             return new(false, "需在客户端允许 MCP 控制，并明确确认本次操作。");
+        if (EditingSchedule) return new(false, "请先在窗口保存或取消定时设置。");
         if (McpBusy || client?.LoginInProgress == true) return new(false, "正在处理其他请求。");
         if (request.Tool == "stop_selection")
         {
@@ -128,7 +137,7 @@ public partial class MainWindowViewModel
         if (request.Tool == "cancel_schedule")
         {
             if (!IsSelectionRunning || !IsArmed || !SelectionSchedule.TryParse(ScheduleText, out var current)
-                || target != current || target <= DateTimeOffset.UtcNow)
+                || target != current)
                 return new(false, "没有匹配的待执行计划。");
             StopSelectCourse();
             return new(true, "已请求取消，请查询状态确认。");

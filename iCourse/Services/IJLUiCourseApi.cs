@@ -9,7 +9,7 @@ public interface IJLUiCourseApi
 {
     Task LoginAsync(string username, string password);
     Task StartSelectClassAsync();
-    Task ScheduleAsync(DateTimeOffset target);
+    Task ScheduleAsync(DateTimeOffset target, ScheduleOptions? options = null);
     void StopSelectClass();
     Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize);
     Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize, string key);

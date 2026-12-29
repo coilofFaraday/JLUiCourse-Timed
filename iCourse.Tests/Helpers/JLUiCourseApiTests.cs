@@ -224,11 +224,34 @@ public sealed class JLUiCourseApiTests
     }
 
     [Fact]
-    public async Task Schedule_SlowReadDoesNotSubmitLate()
+    public async Task Schedule_DefaultAcceptsDelayedReadWithoutWaitingForDeadline()
+    {
+        var handler = new LocalHandler(1650);
+        using var fixture = CreateFixture(handler);
+        var target = DateTimeOffset.UtcNow.AddMilliseconds(300);
+        await fixture.Api.ScheduleAsync(target).WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Single(handler.Reads);
+        Assert.Equal(2, handler.Writes.Count);
+        Assert.All(handler.Writes, t => Assert.True(t >= target.AddSeconds(1)));
+    }
+
+    [Fact]
+    public async Task Schedule_ZeroPrefetchWaitsUntilTargetToRead()
+    {
+        var handler = new LocalHandler(10);
+        using var fixture = CreateFixture(handler);
+        var target = DateTimeOffset.UtcNow.AddMilliseconds(350);
+        await fixture.Api.ScheduleAsync(target, new ScheduleOptions { PrefetchSeconds = 0, NetworkSync = false });
+        Assert.True(Assert.Single(handler.Reads) >= target);
+        Assert.Equal(2, handler.Writes.Count);
+    }
+
+    [Fact]
+    public async Task Schedule_OneSecondLimitStillCancelsSlowRead()
     {
         var handler = new LocalHandler(2300);
         using var fixture = CreateFixture(handler);
-        await fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddMilliseconds(300));
+        await fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddMilliseconds(300), new ScheduleOptions { LateToleranceSeconds = 1 });
         Assert.Single(handler.Reads);
         Assert.Empty(handler.Writes);
         Assert.Contains("超时", Assert.Single(fixture.Banners).Text);
@@ -256,7 +279,8 @@ public sealed class JLUiCourseApiTests
         Assert.False(plan.IsOnTime(at.AddTicks(-1)));
         Assert.True(plan.IsOnTime(at));
         Assert.True(plan.IsOnTime(at.AddMilliseconds(999)));
-        Assert.False(plan.IsOnTime(at.AddSeconds(1)));
+        Assert.True(plan.IsOnTime(at.AddSeconds(1)));
+        Assert.False(plan.IsOnTime(at.AddSeconds(180)));
         Assert.False(SelectionSchedule.TryParse("2026-02-30 08:59:40", out _));
     }
 
