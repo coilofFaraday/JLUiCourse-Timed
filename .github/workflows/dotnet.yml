@@ -1,43 +1,33 @@
-name: Build
+name: Windows build and tests
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [main]
   pull_request:
-    branches: [ "master" ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    name: Build on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v4
         with:
-          dotnet-version: "10.0.x"
-
-      - name: Restore dependencies
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --configuration Release --no-restore
-
-      - name: Test
-        run: dotnet test --configuration Release --no-build
-
-      - name: Publish
-        run: dotnet publish iCourse/iCourse.csproj --configuration Release --output publish/${{ matrix.os }}
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
         with:
-          name: iCourse-${{ matrix.os }}
-          path: publish/${{ matrix.os }}
+          dotnet-version: '10.0.x'
+      - name: Test with simulated transports
+        run: dotnet test iCourse.Tests/iCourse.Tests.csproj -c Release -p:RuntimeIdentifiers=win-x64
+      - name: Publish Windows self-contained application
+        run: dotnet publish iCourse/iCourse.csproj -c Release -r win-x64 --self-contained true -p:RuntimeIdentifiers=win-x64 -o publish/win-x64
+      - name: Check published executable
+        shell: pwsh
+        run: |
+          if (!(Test-Path -LiteralPath 'publish/win-x64/JLUiCourse.Timed.exe')) {
+            throw 'Published executable missing'
+          }

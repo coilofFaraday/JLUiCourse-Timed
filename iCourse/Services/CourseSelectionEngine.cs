@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using iCourse.Models;
@@ -128,11 +129,13 @@ public sealed class CourseSelectionEngine
     {
         using var courseCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             runCancellation.Token);
-        var runtime = new CourseRuntime(course);
+        var schedule = (transport as CourseSelectionHttpTransport)?.Schedule;
+        var runtime = new CourseRuntime(course, schedule);
         var progressPublisher = new ProgressPublisher(progress);
         var courseFault = new FirstFault();
         var startSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lanes = new Task[options.LanesPerCourse];
+        // Only one outstanding write per course for timed runs. Different courses still run in parallel.
+        var lanes = new Task[schedule is not null ? 1 : options.LanesPerCourse];
 
         for (var lane = 0; lane < lanes.Length; lane++)
         {
@@ -251,6 +254,7 @@ public sealed class CourseSelectionEngine
                 {
                     throw;
                 }
+                catch (MissedStartException) { throw; }
                 catch (Exception exception)
                 {
                     attempt = new CourseSelectionAttempt(null, "", Error: exception.Message);
@@ -328,10 +332,11 @@ public sealed class CourseSelectionEngine
         AlreadyFinal
     }
 
-    private sealed class CourseRuntime(Course course)
+    private sealed class CourseRuntime(Course course, SelectionSchedule? schedule)
     {
         private readonly object sync = new();
-        private readonly Stopwatch stopwatch = Stopwatch.StartNew();
+        private readonly Stopwatch stopwatch = new();
+        private TimeSpan waiting;
         private int attempts;
         private int inFlight;
         private string? unknownReason;
@@ -351,6 +356,12 @@ public sealed class CourseSelectionEngine
                     return false;
                 }
 
+                if (!stopwatch.IsRunning)
+                {
+                    if (schedule is not null && schedule.Remaining is var lead && lead > TimeSpan.Zero)
+                        waiting = lead;
+                    stopwatch.Start();
+                }
                 attempts++;
                 inFlight++;
                 snapshot = CreateSnapshot(CourseSelectionState.Racing, "正在尝试");
@@ -466,7 +477,7 @@ public sealed class CourseSelectionEngine
                 Course.Name,
                 state,
                 attempts,
-                stopwatch.Elapsed,
+                TimeSpan.FromTicks(Math.Max(0L, stopwatch.Elapsed.Ticks - waiting.Ticks)),
                 result,
                 0);
     }

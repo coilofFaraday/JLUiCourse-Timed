@@ -1,3 +1,4 @@
+<!-- Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt. -->
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="iCourse.Views.LoginControl">
@@ -11,7 +12,7 @@
     <CheckBox Content="自动选择批次"
               Foreground="White"
               IsChecked="{Binding AutoSelectBatch, Mode=TwoWay}" />
-    <CheckBox Content="自动登录"
+    <CheckBox Content="自动登录" ToolTip.Tip="仅勾选时在本机为当前 Windows 用户加密保存密码"
               Foreground="White"
               IsChecked="{Binding AutoLogin, Mode=TwoWay}" />
     <CheckBox Content="捡漏模式"
@@ -28,11 +29,11 @@
             IsVisible="{Binding AreAfterLoginButtonsVisible}"
             IsEnabled="{Binding CanStartSelection}"
             Command="{Binding StartSelectCourseCommand}" />
-    <Button Content="停止选课"
+    <Button Content="停止选课" IsEnabled="{Binding !IsArmed}"
             Height="32"
             IsVisible="{Binding IsSelectionRunning}"
             Command="{Binding StopSelectCourseCommand}" />
-    <Button Content="查询课程"
+    <Button Content="查询课程" IsEnabled="{Binding CanStartSelection}"
             Height="32"
             IsVisible="{Binding AreAfterLoginButtonsVisible}"
             Command="{Binding QueryCoursesCommand}" />

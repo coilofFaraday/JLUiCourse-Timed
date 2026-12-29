@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using System;
 using System.IO;
 
@@ -8,7 +9,7 @@ public sealed class AppPaths : IAppPaths
     public AppPaths()
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        DataDirectory = Path.Combine(appData, "JLUiCourse");
+        DataDirectory = Path.Combine(appData, "JLUiCourse-Timed");
         LogDirectory = Path.Combine(DataDirectory, "Logs");
         CredentialsFilePath = Path.Combine(DataDirectory, "credentials.json");
         NoShowDisclaimerFilePath = Path.Combine(DataDirectory, ".noshow");

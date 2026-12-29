@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using iCourse.Models;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -8,6 +9,7 @@ public interface IJLUiCourseApi
 {
     Task LoginAsync(string username, string password);
     Task StartSelectClassAsync();
+    Task ScheduleAsync(DateTimeOffset target);
     void StopSelectClass();
     Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize);
     Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize, string key);

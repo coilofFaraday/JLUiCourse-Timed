@@ -1,10 +1,11 @@
+<!-- Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt. -->
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:iCourse.Views"
         x:Class="iCourse.Views.MainWindow"
-        Title="iCourse"
-        Width="980"
-        Height="560"
+        Title="iCourse · 定时版（自动校时）"
+        Width="1060"
+        Height="630"
         MinWidth="900"
         MinHeight="480"
         WindowStartupLocation="CenterScreen"
@@ -52,10 +53,12 @@
   </Window.Styles>
 
   <Grid ColumnDefinitions="220,*" Margin="18">
-    <views:LoginControl />
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+      <views:LoginControl />
+    </ScrollViewer>
 
     <Grid Grid.Column="1"
-          RowDefinitions="Auto,Auto,*,Auto"
+          RowDefinitions="Auto,Auto,Auto,*,Auto"
           Margin="20,0,0,0">
       <Grid Grid.Row="0"
             ColumnDefinitions="*,Auto,Auto,Auto,Auto"
@@ -98,7 +101,30 @@
                    TextWrapping="Wrap" />
       </Border>
 
-      <DataGrid Grid.Row="2"
+      <Border Grid.Row="2" CornerRadius="9" Background="#203541"
+              BorderBrush="#365662" BorderThickness="1" Padding="15,12" Margin="0,0,0,12">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+          <TextBlock Grid.ColumnSpan="3" Text="定时选课   /   北京时间" FontWeight="SemiBold"
+                     FontSize="16" Foreground="#AEE9E1" />
+          <TextBox Grid.Row="1" Text="{Binding ScheduleText, Mode=TwoWay}"
+                   PlaceholderText="yyyy-MM-dd HH:mm:ss" FontSize="16" VerticalContentAlignment="Center"
+                   IsEnabled="{Binding !IsSelectionRunning}" MinWidth="205" />
+          <Button Grid.Row="1" Grid.Column="1" Content="启用定时" Padding="17,8"
+                  Background="#99E4CE" Foreground="#112D2B" FontWeight="SemiBold"
+                  IsEnabled="{Binding CanStartSelection}" Command="{Binding ArmScheduleCommand}" />
+          <Button Grid.Row="1" Grid.Column="2" Content="取消定时" Padding="15,8"
+                  IsEnabled="{Binding IsArmed}" Command="{Binding StopSelectCourseCommand}" />
+          <TextBlock Grid.Row="3" Grid.ColumnSpan="2" Text="{Binding ClockStatus}" TextWrapping="Wrap"
+                     VerticalAlignment="Center" Foreground="#AEE9E1" FontSize="12" />
+          <Button Grid.Row="3" Grid.Column="2" Content="测试校时" Padding="10,4" FontSize="12"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  IsEnabled="{Binding !IsSelectionRunning}" Command="{Binding CheckClockCommand}" />
+          <TextBlock Grid.Row="2" Grid.ColumnSpan="3" Text="{Binding ScheduleStatus}"
+                     TextWrapping="Wrap" Foreground="#D5E4EF" FontSize="13" />
+        </Grid>
+      </Border>
+
+      <DataGrid Grid.Row="3"
                 ItemsSource="{Binding CourseStatuses}"
                 AutoGenerateColumns="False"
                 IsReadOnly="True"
@@ -160,7 +186,7 @@
         </DataGrid.Columns>
       </DataGrid>
 
-      <ProgressBar Grid.Row="3"
+      <ProgressBar Grid.Row="4"
                    Margin="0,12,0,0"
                    Height="5"
                    IsVisible="{Binding IsProgressVisible}"

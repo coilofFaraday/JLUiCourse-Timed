@@ -365,3 +365,24 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Local state, logs, credentials and build output
+credentials.json
+.noshow
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.log
+[Ll]ogs/
+log*.txt
+publish/
+artifacts/
+TestResults/
+*.trx
+*.dmp
+*.zip
+.DS_Store

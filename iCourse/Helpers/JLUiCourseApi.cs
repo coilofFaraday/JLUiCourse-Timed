@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using CommunityToolkit.Mvvm.Messaging;
 using iCourse.Messages;
 using iCourse.Models;
@@ -16,7 +17,6 @@ public class JLUiCourseApi(
     Logger logger,
     UserCredentials credentials,
     IDialogService dialogs,
-    IAppLifetime lifetime,
     CourseSelectionEngine selectionEngine,
     IMessenger messenger) : IJLUiCourseApi
 {
@@ -95,7 +95,7 @@ public class JLUiCourseApi(
         var json = JObject.Parse(response);
         if (json["code"]?.ToObject<int>() == 200)
         {
-            logger.WriteLine($"已添加课程{course.Name}到收藏");
+            logger.WriteLine("已添加课程到收藏");
         }
     }
 
@@ -114,12 +114,11 @@ public class JLUiCourseApi(
             this.batch = batch;
             credentials.LastBatchId = batch.batchId;
             logger.WriteLine("选课批次设置成功");
-            logger.WriteLine("已选批次:" + batch.batchName);
         }
         else
         {
             var message = json["msg"]?.ToString() ?? "服务器未返回原因";
-            logger.WriteLine(message);
+            logger.WriteLine("设置选课批次失败");
             messenger.Send(new SystemBannerMessage(
                 $"选课批次设置失败：{message}",
                 SystemBannerSeverity.Error));
@@ -132,7 +131,19 @@ public class JLUiCourseApi(
         KeepOnline();
     }
 
-    public async Task StartSelectClassAsync()
+    private volatile SelectionSchedule? activeSchedule;
+    private int selecting;
+    private int offline;
+
+    public Task StartSelectClassAsync() => RunAsync(null);
+
+    public Task ScheduleAsync(DateTimeOffset target) =>
+        RunAsync(new SelectionSchedule(target.ToOffset(SelectionSchedule.Beijing), TimeProvider.System));
+
+    private void Notify(string text, bool waiting = true) =>
+        messenger.Send(new ScheduleNotice(text, waiting));
+
+    private async Task RunAsync(SelectionSchedule? schedule)
     {
         if (!runGuard.TryBegin(out var runToken))
         {
@@ -145,7 +156,33 @@ public class JLUiCourseApi(
         var wasCancelled = false;
         try
         {
-            var courses = await GetFavoriteCoursesAsync(runToken);
+            if (Volatile.Read(ref offline) != 0)
+                throw new FavoriteCoursesException("登录已失效，请重新登录");
+            activeSchedule = schedule;
+            if (schedule is not null)
+            {
+                if (schedule.Remaining <= TimeSpan.Zero) throw new MissedStartException();
+                void Countdown(TimeSpan left) =>
+                    Notify($"已设定 {schedule.Target:MM-dd HH:mm:ss}  ·  剩余 {Math.Ceiling(left.TotalSeconds):N0} 秒");
+                messenger.Send(new ClockStatusMessage("计划在目标前 30 秒校时"));
+                await schedule.WaitUntilAsync(SelectionSchedule.SyncLead, Countdown, runToken).ConfigureAwait(false);
+                messenger.Send(new ClockStatusMessage("正在核对时间源…"));
+                var syncStatus = await schedule.LockClockAsync(runToken).ConfigureAwait(false);
+                messenger.Send(new ClockStatusMessage(syncStatus));
+                logger.WriteLine(syncStatus);
+                await schedule.WaitUntilAsync(SelectionSchedule.Lead, Countdown, runToken).ConfigureAwait(false);
+                if (schedule.Remaining <= TimeSpan.FromSeconds(-1)) throw new MissedStartException();
+                Notify("正在读取收藏并检查登录状态…");
+            }
+
+            Interlocked.Exchange(ref selecting, 1);
+            var stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(runToken);
+            if (schedule is not null)
+                deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, schedule.Remaining.TotalMilliseconds + 1000)));
+            var courses = await GetFavoriteCoursesAsync(deadline.Token, schedule is not null).ConfigureAwait(false);
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            var readMs = System.Diagnostics.Stopwatch.GetElapsedTime(stamp).TotalMilliseconds;
             runToken.ThrowIfCancellationRequested();
 
             if (courses.Count == 0)
@@ -158,19 +195,49 @@ public class JLUiCourseApi(
                 return;
             }
 
-            messenger.Send(new CourseSelectionRunStartedMessage(
-                courses.Select(CourseSelectionSnapshot.Waiting).ToList()));
-
-            var transport = new CourseSelectionHttpTransport(client, batch.batchId);
+            if (schedule is not null)
+            {
+                if (schedule.Remaining > SelectionSchedule.Lead || schedule.Remaining <= TimeSpan.FromSeconds(-1))
+                    throw new MissedStartException();
+                Notify($"已就绪  ·  {courses.Count} 门收藏  ·  读取耗时 {readMs:F0} ms  ·  等待 {schedule.Target:HH:mm:ss}");
+            }
+            var transport = new CourseSelectionHttpTransport(client, batch.batchId)
+            {
+                Schedule = schedule,
+                Release = schedule?.ReleaseAsync(runToken),
+                Dispatched = at => Notify($"首发 {at:HH:mm:ss.fff}  ·  等待响应", false),
+                FirstResponse = (at, elapsed) =>
+                {
+                    var timing = $"首发 {at:HH:mm:ss.fff}  ·  首次响应 {elapsed.TotalMilliseconds:F0} ms  ·  读取收藏 {readMs:F0} ms";
+                    Notify(timing, false);
+                    logger.WriteLine(timing);
+                }
+            };
+            var snapshot = new CourseSelectionRunStartedMessage(
+                courses.Select(CourseSelectionSnapshot.Waiting).ToList());
+            messenger.Send(snapshot);
             var results = await selectionEngine.RunAsync(
                 courses,
                 transport,
-                snapshot => messenger.Send(
-                    new CourseSelectionStatusChangedMessage(snapshot)),
+                update =>
+                {
+                    if (update.State == CourseSelectionState.Racing && schedule?.Remaining > TimeSpan.Zero)
+                        return;
+                    messenger.Send(new CourseSelectionStatusChangedMessage(update));
+                },
                 runToken);
 
             wasCancelled = runToken.IsCancellationRequested;
             LogSelectionResults(results, wasCancelled);
+        }
+        catch (MissedStartException)
+        {
+            messenger.Send(new CourseSelectionRunStartedMessage([]));
+            messenger.Send(new SystemBannerMessage("已错过目标秒或系统时间变动，未补发。", SystemBannerSeverity.Warning));
+        }
+        catch (OperationCanceledException) when (!runToken.IsCancellationRequested && schedule is not null)
+        {
+            messenger.Send(new SystemBannerMessage("读取收藏超时，定时任务未提交。", SystemBannerSeverity.Error));
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -179,14 +246,14 @@ public class JLUiCourseApi(
         }
         catch (FavoriteCoursesException exception)
         {
-            logger.WriteLine($"读取收藏失败: {exception}");
+            logger.WriteLine($"读取收藏失败: {exception.GetType().Name}");
             messenger.Send(new SystemBannerMessage(
                 $"读取收藏失败：{exception.Message}",
                 SystemBannerSeverity.Error));
         }
         catch (Exception exception)
         {
-            logger.WriteLine($"选课任务异常: {exception}");
+            logger.WriteLine($"选课任务异常: {exception.GetType().Name}");
             messenger.Send(new SystemBannerMessage(
                 "选课任务发生异常，请查看日志",
                 SystemBannerSeverity.Error));
@@ -194,6 +261,8 @@ public class JLUiCourseApi(
         finally
         {
             wasCancelled |= runToken.IsCancellationRequested;
+            activeSchedule = null;
+            Interlocked.Exchange(ref selecting, 0);
             runGuard.Complete();
             messenger.Send(new CourseSelectionRunCompletedMessage(wasCancelled));
         }
@@ -208,7 +277,7 @@ public class JLUiCourseApi(
         foreach (var result in results)
         {
             logger.WriteLine(
-                $"课程结果: {result.CourseName}, {result.LatestResult}, 尝试 {result.AttemptCount} 次");
+                $"课程状态: {result.State}, 尝试 {result.AttemptCount} 次");
         }
 
         logger.WriteLine(
@@ -248,7 +317,7 @@ public class JLUiCourseApi(
 
         if (msg == "验证码错误")
         {
-            logger.WriteLine(msg);
+            logger.WriteLine($"登录响应码: {code}");
             messenger.Send(new SystemBannerMessage(
                 "验证码错误，请重新输入",
                 SystemBannerSeverity.Warning));
@@ -258,17 +327,9 @@ public class JLUiCourseApi(
 
         if (code == 200 && json.ContainsKey("data"))
         {
-            logger.WriteLine(msg);
+            logger.WriteLine($"登录响应码: {code}");
 
             token = json["data"]?["token"]?.ToString() ?? string.Empty;
-
-            var studentName = json["data"]?["student"]?["XM"]?.ToString() ?? string.Empty;
-            var studentId = json["data"]?["student"]?["XH"]?.ToString() ?? string.Empty;
-            var collage = json["data"]?["student"]?["YXMC"]?.ToString() ?? string.Empty;
-
-            logger.WriteLine($"姓名：{studentName}");
-            logger.WriteLine($"学号：{studentId}");
-            logger.WriteLine($"学院：{collage}");
 
             messenger.Send(new LoginSuccessMessage());
 
@@ -292,7 +353,7 @@ public class JLUiCourseApi(
             return;
         }
 
-        logger.WriteLine($"错误:{code}, {msg}");
+        logger.WriteLine($"登录错误码: {code}");
         messenger.Send(new SystemBannerMessage(
             string.IsNullOrWhiteSpace(msg) ? "登录失败" : $"登录失败：{msg}",
             SystemBannerSeverity.Error));
@@ -331,12 +392,16 @@ public class JLUiCourseApi(
         return batchInfos;
     }
 
-    private async Task<List<Course>> GetFavoriteCoursesAsync(CancellationToken token)
+    private async Task<List<Course>> GetFavoriteCoursesAsync(CancellationToken token, bool once)
     {
         var coursesList = new List<Course>();
 
         client.SetReferer("https://icourses.jlu.edu.cn/xsxk/elective/grablessons?batchId=" + batch.batchId);
-        var response = await client.HttpPostAsync("xsxk/sc/clazz/list", null, token);
+        var response = once
+            ? await client.ReadFavoritesOnceAsync(token).ConfigureAwait(false)
+            : await client.HttpPostAsync("xsxk/sc/clazz/list", null, token).ConfigureAwait(false);
+        if (response.TrimStart().StartsWith('<'))
+            throw new FavoriteCoursesException("登录可能已失效，请重新登录");
         var json = JObject.Parse(response);
 
         if (json["code"]?.ToObject<int>() != 200)
@@ -354,7 +419,7 @@ public class JLUiCourseApi(
             }
         }
 
-        logger.WriteLine("收藏中的课程:\n" + string.Join("\n", coursesList.Select(c => c.Name)));
+        logger.WriteLine($"收藏课程数: {coursesList.Count}");
         return coursesList;
     }
 
@@ -362,23 +427,35 @@ public class JLUiCourseApi(
 
     private void KeepOnline()
     {
+        // Leave the shared connection available during prefetch and selection.
         _ = Task.Run(async () =>
         {
-            while (true)
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+            while (await timer.WaitForNextTickAsync())
             {
-                var response = await client.HttpPostAsync("xsxk/sc/clazz/list", null);
-                if (response.StartsWith('<'))
-                {
-                    messenger.Send(new SystemBannerMessage(
-                        "登录已失效，应用即将重启",
-                        SystemBannerSeverity.Warning));
-                    await dialogs.ShowMessageAsync("掉线提醒", "检测到掉线，将在1秒后重启本软件！");
-                    await Task.Delay(1000);
-                    lifetime.Restart();
-                    return;
-                }
+                if (Volatile.Read(ref selecting) != 0 ||
+                    (activeSchedule is { } plan && plan.Remaining <= TimeSpan.FromSeconds(10)))
+                    continue;
 
-                await Task.Delay(1500);
+                try
+                {
+                    var body = await client.ReadFavoritesOnceAsync(CancellationToken.None);
+                    if (!body.TrimStart().StartsWith('<') &&
+                        JObject.Parse(body)["code"]?.ToString() is not ("401" or "403"))
+                        continue;
+                }
+                catch (HttpRequestException e) when (e.StatusCode is
+                    System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) { }
+                catch (Exception e)
+                {
+                    logger.WriteLine($"保活检查失败 {e.GetType().Name}");
+                    continue;
+                }
+                Interlocked.Exchange(ref offline, 1);
+                StopSelectClass();
+                messenger.Send(new SystemBannerMessage("登录已失效，请重新打开客户端并登录。", SystemBannerSeverity.Error));
+                await dialogs.ShowMessageAsync("掉线提醒", "登录失效，定时已取消。请重新打开客户端并登录。");
+                return;
             }
         });
     }

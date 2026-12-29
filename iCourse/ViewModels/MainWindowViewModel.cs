@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
@@ -19,6 +20,34 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly CourseSelectionModeState selectionMode;
     private readonly Dictionary<string, CourseSelectionStatusItem> statusByCourseId = [];
     private int startInProgress;
+
+    [ObservableProperty]
+    private string scheduleText = string.Empty;
+
+    [ObservableProperty]
+    private string scheduleStatus = "未启用  ·  到点按提前 3 秒读取的收藏选课";
+
+    [ObservableProperty]
+    private bool isArmed;
+
+    [ObservableProperty]
+    private string clockStatus = "提前 30 秒自动校时，随后本地计时";
+
+    [RelayCommand]
+    private async Task CheckClock()
+    {
+        if (IsSelectionRunning) return;
+        ClockStatus = "正在测试时间源…";
+        try
+        {
+            var sample = await NetworkClock.ReadAsync(TimeProvider.System, CancellationToken.None);
+            if (!IsSelectionRunning) ClockStatus = "测试  ·  " + sample.Status;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (!IsSelectionRunning) ClockStatus = "校时测试失败，定时将重新检测";
+        }
+    }
 
     [ObservableProperty]
     private bool canLogin = true;
@@ -47,11 +76,13 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStartSelection))]
     [NotifyCanExecuteChangedFor(nameof(StartSelectCourseCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ArmScheduleCommand))]
     private bool areAfterLoginButtonsVisible;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStartSelection))]
     [NotifyCanExecuteChangedFor(nameof(StartSelectCourseCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ArmScheduleCommand))]
     private bool isSelectionRunning;
 
     [ObservableProperty]
@@ -102,6 +133,13 @@ public partial class MainWindowViewModel : ObservableObject
         messenger.Register<CourseSelectionStatusChangedMessage>(this, CourseSelectionStatusChanged);
         messenger.Register<CourseSelectionRunCompletedMessage>(this, CourseSelectionRunCompleted);
         messenger.Register<SystemBannerMessage>(this, SystemBannerReceived);
+        messenger.Register<ClockStatusMessage>(this, (_, message) =>
+            dispatcher.Post(() => ClockStatus = message.Text));
+        messenger.Register<ScheduleNotice>(this, (_, notice) => dispatcher.Post(() =>
+        {
+            ScheduleStatus = notice.Text;
+            IsArmed = notice.Waiting;
+        }));
 
         if (credentials.AutoLogin && !string.IsNullOrEmpty(credentials.Username) && !string.IsNullOrEmpty(credentials.Password))
         {
@@ -139,7 +177,20 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanStartSelection))]
-    private async Task StartSelectCourse()
+    private Task StartSelectCourse() => StartOnce(null);
+
+    [RelayCommand(CanExecute = nameof(CanStartSelection))]
+    private Task ArmSchedule()
+    {
+        if (!SelectionSchedule.TryParse(ScheduleText, out var target) || target <= DateTimeOffset.UtcNow)
+        {
+            ShowBanner("请输入未来的北京时间，格式为 yyyy-MM-dd HH:mm:ss。", SystemBannerSeverity.Warning);
+            return Task.CompletedTask;
+        }
+        return StartOnce(target);
+    }
+
+    private async Task StartOnce(DateTimeOffset? target)
     {
         if (!CanStartSelection || Interlocked.CompareExchange(ref startInProgress, 1, 0) != 0)
         {
@@ -149,18 +200,39 @@ public partial class MainWindowViewModel : ObservableObject
         dispatcher.Post(() =>
         {
             IsSelectionRunning = true;
-            ShowBanner("正在读取收藏课程…", SystemBannerSeverity.Info);
+            IsArmed = target.HasValue;
+            if (target.HasValue)
+            {
+                ClearBanner();
+                CourseStatuses.Clear();
+                statusByCourseId.Clear();
+                RecalculateSummary();
+                IsProgressVisible = false;
+                ScheduleStatus = "正在设置定时…";
+            }
+            else
+            {
+                ScheduleStatus = "手动选课  ·  未启用定时";
+                ShowBanner("正在读取收藏课程…", SystemBannerSeverity.Info);
+            }
         });
 
         try
         {
-            await api.StartSelectClassAsync();
+            if (target.HasValue) await api.ScheduleAsync(target.Value);
+            else await api.StartSelectClassAsync();
         }
         finally
         {
             dispatcher.Post(() =>
             {
                 IsSelectionRunning = false;
+                if (IsArmed)
+                {
+                    ScheduleStatus = "定时已解除  ·  未提交选课";
+                    ClockStatus = "再次启用时将重新校时";
+                }
+                IsArmed = false;
                 Interlocked.Exchange(ref startInProgress, 0);
             });
         }

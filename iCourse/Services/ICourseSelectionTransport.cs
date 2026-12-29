@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using iCourse.Models;
 
 namespace iCourse.Services;
@@ -14,6 +15,12 @@ public sealed class CourseSelectionHttpTransport : ICourseSelectionTransport
 
     private readonly HttpClient client;
     private readonly Uri referrer;
+    internal SelectionSchedule? Schedule { get; init; }
+    internal Task? Release { get; init; }
+    internal Action<DateTimeOffset>? Dispatched { get; init; }
+    internal Action<DateTimeOffset, TimeSpan>? FirstResponse { get; init; }
+    private int firstSend;
+    private readonly object gate = new();
 
     public CourseSelectionHttpTransport(HttpClient client, string batchId)
     {
@@ -33,6 +40,8 @@ public sealed class CourseSelectionHttpTransport : ICourseSelectionTransport
 
         using var request = new HttpRequestMessage(HttpMethod.Post, SelectionEndpoint)
         {
+            Version = System.Net.HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
             Content = new FormUrlEncodedContent(
                 new Dictionary<string, string>
                 {
@@ -47,19 +56,37 @@ public sealed class CourseSelectionHttpTransport : ICourseSelectionTransport
         request.Headers.Add("Origin", Origin);
 
         using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // All form encoding and header construction finishes before the shared release.
+        if (Release is { IsCompletedSuccessfully: false } ready)
+            await ready.WaitAsync(token).ConfigureAwait(false);
         if (client.Timeout != Timeout.InfiniteTimeSpan)
-        {
             requestTimeout.CancelAfter(client.Timeout);
-        }
 
-        using var response = await client.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                requestTimeout.Token)
-            .ConfigureAwait(false);
+        DateTimeOffset? dispatched = null;
+        if (Schedule is { } schedule)
+        {
+            lock (gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (firstSend == 0)
+                {
+                    var now = schedule.Now;
+                    firstSend = schedule.IsOnTime(now) ? 1 : -1;
+                    if (firstSend == 1) dispatched = now;
+                }
+                if (firstSend == -1)
+                    throw new MissedStartException();
+            }
+        }
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var responseTask = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token);
+        if (dispatched is { } sent) Dispatched?.Invoke(sent);
+        using var response = await responseTask.ConfigureAwait(false);
         var body = await response.Content
             .ReadAsStringAsync(requestTimeout.Token)
             .ConfigureAwait(false);
+        if (dispatched is { } at)
+            FirstResponse?.Invoke(at, System.Diagnostics.Stopwatch.GetElapsedTime(start));
         var retryAfter = response.Headers.RetryAfter?.Delta;
         if (retryAfter is null && response.Headers.RetryAfter?.Date is { } retryDate)
         {
@@ -72,3 +99,5 @@ public sealed class CourseSelectionHttpTransport : ICourseSelectionTransport
             retryAfter);
     }
 }
+
+internal sealed class MissedStartException : Exception;

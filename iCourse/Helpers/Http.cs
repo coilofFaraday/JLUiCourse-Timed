@@ -1,9 +1,9 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using Polly;
 using Polly.Retry;
 using System;
 using System.Net.Http;
-using System.Net.Security;
-using System.Security.Cryptography.X509Certificates;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -47,16 +47,32 @@ internal sealed class Http : HttpClient
                 {
                     logger.WriteLine(exception is TaskCanceledException
                         ? $"重试超时，等待 {timeSpan.TotalSeconds} 秒后重试。"
-                        : $"发生异常：{exception.Message}，等待 {timeSpan.TotalSeconds} 秒后重试。");
+                        : $"发生异常：{exception.GetType().Name}，等待 {timeSpan.TotalSeconds} 秒后重试。");
                 });
     }
 
     private static HttpMessageHandler CreateHandler() =>
-        new HttpClientHandler
+        new SocketsHttpHandler
         {
             UseCookies = true,
-            ServerCertificateCustomValidationCallback = (HttpRequestMessage request, X509Certificate2? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors) => true
+            AutomaticDecompression = DecompressionMethods.All,
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(5)
         };
+
+    // One read only. Never let a retry loop outlive the scheduled start.
+    internal async Task<string> ReadFavoritesOnceAsync(CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "xsxk/sc/clazz/list")
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+        };
+        ApplyDynamicHeaders(request);
+        using var response = await SendAsync(request, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+    }
 
     public void SetOrigin(string origin)
     {

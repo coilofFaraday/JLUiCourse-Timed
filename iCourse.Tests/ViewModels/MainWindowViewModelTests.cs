@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using CommunityToolkit.Mvvm.Messaging;
 using iCourse.Messages;
 using iCourse.Models;
@@ -7,13 +8,15 @@ using iCourse.ViewModels;
 
 namespace iCourse.Tests.ViewModels;
 
-public sealed class MainWindowViewModelTests
+[Collection("Headless UI")]
+public sealed class MainWindowViewModelTests(HeadlessFixture app)
 {
     [Fact]
     public void InitialState_HidesProgressAndOnlyAllowsLogin()
     {
         var (viewModel, _, _) = CreateViewModel();
 
+        Assert.Empty(viewModel.ScheduleText);
         Assert.False(viewModel.IsProgressVisible);
         Assert.Equal(0, viewModel.ProgressValue);
         Assert.True(viewModel.CanLogin);
@@ -372,6 +375,66 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.IsProgressVisible);
     }
 
+    [Fact]
+    public async Task Schedule_ValidatesInputLocksManualStartAndRearms()
+    {
+        var (vm, messenger, api) = CreateViewModel();
+        Assert.False(vm.ArmScheduleCommand.CanExecute(null));
+        messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "batch" }));
+        vm.ScheduleText = "2000-01-01 00:00:00";
+        await vm.ArmScheduleCommand.ExecuteAsync(null);
+        Assert.Null(api.ScheduledAt);
+        Assert.True(vm.IsBannerWarning);
+        vm.ScheduleText = "2099-12-30 08:59:40";
+        api.HoldStartOpen();
+        var run = vm.ArmScheduleCommand.ExecuteAsync(null);
+        Assert.True(vm.IsArmed);
+        Assert.False(vm.StartSelectCourseCommand.CanExecute(null));
+        Assert.Equal(TimeSpan.FromHours(8), api.ScheduledAt!.Value.Offset);
+        vm.StopSelectCourseCommand.Execute(null);
+        Assert.Equal(1,api.StopCallCount);
+        api.CompleteStart();
+        await run;
+        Assert.False(vm.IsArmed);
+        Assert.True(vm.CanStartSelection);
+    }
+
+    [Fact]
+    public Task Schedule_ButtonsReachableInSmallWindow() => app.Run(() =>
+    {
+        var (vm, messenger, api) = CreateViewModel();
+        var main = new iCourse.Views.MainWindow();
+        var panel = main.Content;
+        main.Content = null;
+        var window = new Avalonia.Controls.Window { Width = 900, Height = 480, DataContext = vm, Content = panel };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var buttons = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window)
+                .OfType<Avalonia.Controls.Button>().ToArray();
+            var arm = Assert.Single(buttons, b => b.Content as string == "启用定时");
+            var cancel = Assert.Single(buttons, b => b.Content as string == "取消定时");
+            Assert.False(arm.IsEffectivelyEnabled);
+            messenger.Send(new SetBatchFinishedMessage(new BatchInfo { batchId = "b" }));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.True(arm.IsEffectivelyEnabled);
+            Assert.True(arm.Bounds.Width > 30 && cancel.Bounds.Width > 30);
+            Assert.False(cancel.IsEffectivelyEnabled);
+            vm.ScheduleText = "2099-12-30 08:59:40";
+            api.HoldStartOpen();
+            arm.Command!.Execute(null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(cancel.IsEffectivelyEnabled);
+            Assert.False(arm.IsEffectivelyEnabled);
+            cancel.Command!.Execute(null);
+            Assert.Equal(1, api.StopCallCount);
+            api.CompleteStart();
+        }
+        finally { window.Close(); main.Close(); }
+    });
+
     private static (MainWindowViewModel ViewModel, WeakReferenceMessenger Messenger, FakeApi Api) CreateViewModel(
         FakeApi? api = null,
         IUiDispatcher? dispatcher = null)
@@ -444,6 +507,13 @@ public sealed class MainWindowViewModelTests
         public Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize) => Task.FromResult(new List<Course>());
         public Task<List<Course>> QueryCoursesAsync(int index, int pageMaxSize, string key) => Task.FromResult(new List<Course>());
         public Task SetBatchIdAsync(BatchInfo batch) => Task.CompletedTask;
+
+        public DateTimeOffset? ScheduledAt { get; private set; }
+        public Task ScheduleAsync(DateTimeOffset target)
+        {
+            ScheduledAt = target;
+            return StartSelectClassAsync();
+        }
 
         public Task StartSelectClassAsync()
         {

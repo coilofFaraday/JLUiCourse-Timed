@@ -1,3 +1,4 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using System.Collections.Concurrent;
 using System.Net;
 using System.Reflection;
@@ -94,6 +95,148 @@ public sealed class JLUiCourseApiTests
         Assert.Equal("/xsxk/sc/clazz/list", Assert.Single(handler.Paths));
     }
 
+
+    private sealed class LocalHandler(int latency = 80) : HttpMessageHandler
+    {
+        public ConcurrentQueue<DateTimeOffset> Writes { get; } = new();
+        public ConcurrentQueue<DateTimeOffset> Reads { get; } = new();
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken ct)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (request.RequestUri!.AbsolutePath == "/xsxk/sc/clazz/list")
+            {
+                Reads.Enqueue(now);
+                await Task.Delay(latency, ct);
+                return Response("""
+                    {"code":200,"data":[
+                      {"KCM":"A","KXH":"01","SKJS":"","XQ":"","YPSJDD":"","secretVal":"test","JXBID":"A","KCXZ":"选修"},
+                      {"KCM":"B","KXH":"01","SKJS":"","XQ":"","YPSJDD":"","secretVal":"test","JXBID":"B","KCXZ":"选修"}
+                    ]}
+                    """);
+            }
+            Assert.Equal("/xsxk/sc/clazz/addxk", request.RequestUri.AbsolutePath);
+            Writes.Enqueue(now);
+            await Task.Delay(20, ct);
+            return Response("""{"code":200,"msg":"模拟成功"}""");
+        }
+    }
+
+    [Fact]
+    public async Task LocalLatency()
+    {
+        var samples = new List<double>();
+        for (int i = 0; i < 10; i++)
+        {
+            var local = new LocalHandler();
+            using var fixture = CreateFixture(local);
+            var at = DateTimeOffset.UtcNow.AddMilliseconds(450);
+            await fixture.Api.ScheduleAsync(at).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Single(local.Reads);
+            Assert.NotEmpty(local.Writes);
+            Assert.True(local.Reads.Single() < at);
+            Assert.Equal(2, local.Writes.Count);
+            Assert.All(local.Writes, t => Assert.True(t >= at && t < at.AddSeconds(1)));
+            var ms = (local.Writes.Min() - at).TotalMilliseconds;
+            Assert.InRange(ms, 0, 999);
+            samples.Add(ms);
+        }
+        System.Console.WriteLine("FIRST_MS " + string.Join(", ",samples.Select(x => x.ToString("F3", System.Globalization.CultureInfo.InvariantCulture))));
+    }
+
+
+    [Fact]
+    public async Task Schedule_PrefetchesInsideLeadAndRejectsAnotherStart()
+    {
+        var handler = new LocalHandler(60);
+        using var fixture = CreateFixture(handler);
+        var target = DateTimeOffset.UtcNow.AddMilliseconds(3480);
+        var run = fixture.Api.ScheduleAsync(target);
+        await fixture.Api.StartSelectClassAsync();
+        await fixture.Api.ScheduleAsync(target);
+        await run.WaitAsync(TimeSpan.FromSeconds(7));
+        Assert.InRange((target - Assert.Single(handler.Reads)).TotalMilliseconds, 1, 3000);
+        Assert.Equal(2, handler.Writes.Count);
+        Assert.All(handler.Writes, at => Assert.InRange((at - target).TotalMilliseconds, 0, 999.999));
+        Assert.Single(fixture.Completed);
+        Assert.Equal(2, fixture.Banners.Count);
+    }
+
+    [Fact]
+    public async Task Schedule_MissedTargetDoesNotTouchNetwork()
+    {
+        var handler = new LocalHandler();
+        using var fixture = CreateFixture(handler);
+        await fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddSeconds(-1));
+        Assert.Empty(handler.Reads);
+        Assert.Empty(handler.Writes);
+        Assert.Contains("错过", Assert.Single(fixture.Banners).Text);
+    }
+
+    [Fact]
+    public async Task Schedule_CancelWhileWaitingDoesNotReadOrWrite()
+    {
+        var handler = new LocalHandler();
+        using var fixture = CreateFixture(handler);
+        var run = fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddMinutes(10));
+        fixture.Api.StopSelectClass();
+        await run.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Empty(handler.Reads);
+        Assert.Empty(handler.Writes);
+        Assert.True(Assert.Single(fixture.Completed).WasCancelled);
+    }
+
+    [Fact]
+    public async Task Schedule_CancelAfterStagingDoesNotSend()
+    {
+        var handler = new LocalHandler(10);
+        using var fixture = CreateFixture(handler);
+        var run = fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddSeconds(2));
+        await Task.Delay(200);
+        Assert.Single(fixture.Started);
+        fixture.Api.StopSelectClass();
+        await run.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Empty(handler.Writes);
+        Assert.True(Assert.Single(fixture.Completed).WasCancelled);
+    }
+
+    [Fact]
+    public async Task Schedule_SlowReadDoesNotSubmitLate()
+    {
+        var handler = new LocalHandler(2300);
+        using var fixture = CreateFixture(handler);
+        await fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddMilliseconds(300));
+        Assert.Single(handler.Reads);
+        Assert.Empty(handler.Writes);
+        Assert.Contains("超时", Assert.Single(fixture.Banners).Text);
+    }
+
+    [Theory]
+    [InlineData("<html>Login</html>")]
+    [InlineData("""{"code":200,"data":[]}""")]
+    [InlineData("""{"code":403,"msg":"请登录"}""")]
+    public async Task Schedule_InvalidSessionOrEmptyListDoesNotSend(string response)
+    {
+        var handler = new StaticResponseHandler(response);
+        using var fixture = CreateFixture(handler);
+        await fixture.Api.ScheduleAsync(DateTimeOffset.UtcNow.AddSeconds(2));
+        Assert.Equal("/xsxk/sc/clazz/list", Assert.Single(handler.Paths));
+        Assert.Single(fixture.Banners);
+    }
+
+    [Fact]
+    public void Beijing_IndependentOfWorkstationZone()
+    {
+        Assert.True(SelectionSchedule.TryParse("2026-12-30 08:59:40", out var at));
+        Assert.Equal(new DateTimeOffset(2026,12,30,0,59,40,TimeSpan.Zero), at);
+        var plan = new SelectionSchedule(at, TimeProvider.System);
+        Assert.False(plan.IsOnTime(at.AddTicks(-1)));
+        Assert.True(plan.IsOnTime(at));
+        Assert.True(plan.IsOnTime(at.AddMilliseconds(999)));
+        Assert.False(plan.IsOnTime(at.AddSeconds(1)));
+        Assert.False(SelectionSchedule.TryParse("2026-02-30 08:59:40", out _));
+    }
+
     private static ApiFixture CreateFixture(HttpMessageHandler handler)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -106,7 +249,6 @@ public sealed class JLUiCourseApiTests
             logger,
             new UserCredentials(paths),
             new FakeDialogService(),
-            new FakeAppLifetime(),
             new CourseSelectionEngine(
                 new CourseSelectionResponseClassifier(),
                 new AggressiveCourseSelectionDelay(),

@@ -1,13 +1,16 @@
+// Modified for JLUiCourse-Timed, 2026-12-29. See CHANGELOG.md and LICENSE.txt.
 using CommunityToolkit.Mvvm.ComponentModel;
 using iCourse.Services;
 using Newtonsoft.Json;
 using System.IO;
 using System.Text;
+using System.Security.Cryptography;
 
 namespace iCourse.Models;
 
 public partial class UserCredentials(IAppPaths paths) : ObservableObject
 {
+    private static readonly object ProtectionLock = new();
     private string username = string.Empty;
     private string password = string.Empty;
     private string lastBatchId = string.Empty;
@@ -26,6 +29,7 @@ public partial class UserCredentials(IAppPaths paths) : ObservableObject
         }
     }
 
+    [JsonIgnore]
     public string Password
     {
         get => password;
@@ -76,7 +80,21 @@ public partial class UserCredentials(IAppPaths paths) : ObservableObject
 
     private void Save()
     {
-        var json = JsonConvert.SerializeObject(this, Formatting.Indented);
+        string? saved = null;
+        if (AutoLogin && !string.IsNullOrEmpty(Password) && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                lock (ProtectionLock)
+                    saved = Convert.ToBase64String(ProtectedData.Protect(
+                    Encoding.UTF8.GetBytes(Password), null, DataProtectionScope.CurrentUser));
+            }
+            catch (CryptographicException) { /* Keep the password in memory only. */ }
+        }
+        var json = JsonConvert.SerializeObject(new
+        {
+            Username, ProtectedPassword = saved, LastBatchId, AutoLogin = AutoLogin && saved != null, AutoSelectBatch
+        }, Formatting.Indented);
         File.WriteAllText(paths.CredentialsFilePath, json, Encoding.UTF8);
     }
 
@@ -98,7 +116,17 @@ public partial class UserCredentials(IAppPaths paths) : ObservableObject
 
         autoLogin = loaded.AutoLogin;
         username = loaded.Username ?? string.Empty;
-        password = loaded.Password ?? string.Empty;
+        password = string.Empty;
+        if (autoLogin && OperatingSystem.IsWindows() && loaded.ProtectedPassword is { Length: > 0 } saved)
+        {
+            try
+            {
+                lock (ProtectionLock)
+                    password = Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                    Convert.FromBase64String(saved), null, DataProtectionScope.CurrentUser));
+            }
+            catch (Exception e) when (e is CryptographicException or FormatException) { autoLogin = false; }
+        }
         lastBatchId = loaded.LastBatchId ?? string.Empty;
         autoSelectBatch = loaded.AutoSelectBatch;
 
@@ -112,7 +140,7 @@ public partial class UserCredentials(IAppPaths paths) : ObservableObject
     private sealed class UserCredentialsSnapshot
     {
         public string? Username { get; set; }
-        public string? Password { get; set; }
+        public string? ProtectedPassword { get; set; }
         public string? LastBatchId { get; set; }
         public bool AutoLogin { get; set; }
         public bool AutoSelectBatch { get; set; }
