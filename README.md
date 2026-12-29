@@ -3,29 +3,28 @@
 [![Windows build and tests](https://github.com/coilofFaraday/JLUiCourse-Timed/actions/workflows/dotnet.yml/badge.svg)](https://github.com/coilofFaraday/JLUiCourse-Timed/actions/workflows/dotnet.yml)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE.txt)
 
-吉林大学选课系统的非官方桌面客户端。基于 [wzyyyyyyy/JLUiCourse](https://github.com/wzyyyyyyy/JLUiCourse) 开发，保留手动选课，增加按北京时间定时启动、网络校时、倒计时和首发耗时记录。使用 .NET 10 与 Avalonia，主要验证平台为 Windows x64。
+吉林大学选课系统的非官方桌面客户端，基于 [wzyyyyyyy/JLUiCourse](https://github.com/wzyyyyyyy/JLUiCourse) 开发。使用 .NET 10 与 Avalonia，主要验证平台为 Windows x64。
+
+同一个 `JLUiCourse.Timed.exe` 支持[手动和定时选课](#设置一次定时)以及[本机 MCP](#本机-mcp)。只用桌面界面时，直接打开程序即可，MCP 默认关闭。
 
 > 请仅在学校允许的范围内使用本人账号。启用定时会授权客户端在目标时刻对当前批次的收藏课程发起真实选课请求。使用前请逐项核对收藏、批次和时间。不要同时运行多个客户端或外部点击任务。
-
-## 本机 MCP
-
-Windows 版可选启用 [MCP 接口](MCP.md)，在已打开的主窗口中查课、收藏、切换批次、定时或立即选课并跟踪结果。接口默认关闭，控制权限需单独开启。使用时请保持主窗口运行。
 
 ## 从源码运行
 
 安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)，在 Windows PowerShell 中执行以下命令。
 
 ```powershell
-git clone --branch feat/local-mcp https://github.com/coilofFaraday/JLUiCourse-Timed.git
+git clone https://github.com/coilofFaraday/JLUiCourse-Timed.git
 Set-Location JLUiCourse-Timed
 $env:AVALONIA_TELEMETRY_OPTOUT = "1"
 dotnet run --project iCourse/iCourse.csproj -c Release -p:RuntimeIdentifiers=win-x64
 ```
 
-如需在未安装 .NET 的 Windows x64 电脑上运行，执行以下命令。复制整个 `publish/win-x64` 目录，启动其中的 `JLUiCourse.Timed.exe`。
+如需配置 MCP 或在未安装 .NET 的 Windows x64 电脑上运行，建议在仓库根目录执行以下命令。部署时复制整个 `publish/win-x64` 目录，保留其中的 DLL。最后一行会打印配置 MCP 需要的可执行文件绝对路径。
 
 ```powershell
 dotnet publish iCourse/iCourse.csproj -c Release -r win-x64 --self-contained true -p:RuntimeIdentifiers=win-x64 -o publish/win-x64
+(Resolve-Path .\publish\win-x64\JLUiCourse.Timed.exe).Path.Replace('\', '/')
 ```
 
 ## 设置一次定时
@@ -35,6 +34,77 @@ dotnet publish iCourse/iCourse.csproj -c Release -r win-x64 --self-contained tru
 3. 输入北京时间，格式为 `yyyy-MM-dd HH:mm:ss`。时间框默认留空。按实际开放时间填写，程序不会自动扣减网络延迟。
 4. 点击“启用定时”，确认目标时间和倒计时。等待期间可以最小化窗口，请保持电脑唤醒、网络连接和登录有效。退出客户端会丢弃计划。
 5. 首发前可点击“取消定时”。启动后可用“停止选课”停止后续尝试，已发出的请求可能仍被处理。请在校方系统核实最终结果。
+
+## 本机 MCP
+
+### 1. 打开桌面窗口
+
+在 Windows 上双击 `JLUiCourse.Timed.exe`，在左侧勾选 **启用本机 MCP**。先保持 **允许 MCP 控制** 关闭。每次重启桌面程序后都要重新启用。一个 Windows 用户只在一个窗口启用 MCP。
+
+### 2. 配置 MCP 客户端
+
+在支持本地 stdio 的客户端中添加服务器。若客户端使用 `mcpServers` 格式，将下面的 `jluicourse` 项合并到现有配置，保留其他服务器。把 `command` 换成上一步打开的程序的实际绝对路径。JSON 路径可用正斜杠，路径包含空格也无需额外加引号。
+
+```json
+{
+  "mcpServers": {
+    "jluicourse": {
+      "command": "C:/Apps/JLUiCourse-Timed/JLUiCourse.Timed.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+若客户端提供表单，选择 **stdio**，命令填可执行文件路径，参数单独填 `--mcp`。保存后重新加载服务器。客户端会启动一个无窗口的转发进程，通过同一 Windows 用户的命名管道连接桌面窗口。无需填写 HTTP 地址或端口。
+
+### 3. 验证连接，不提交选课
+
+可以先向助手发送这句话。
+
+> 请只调用 jluicourse 的 get_status，告诉我批次是否就绪、是否允许控制、当前任务状态。不要启动或修改任务。
+
+能列出 15 个工具表明转发进程已启动。**收到 `get_status` 返回的状态字段，才表示已连上桌面窗口。**
+
+| 字段 | 如何判断 |
+| --- | --- |
+| `batchReady` | 为 `false` 时，先在窗口完成登录、验证码和批次选择，再检查一次 |
+| `controlEnabled` | 为 `false` 时可以查询和预览，无法执行控制操作 |
+| `state` | `idle` 为空闲，`waiting` 为等待定时，`running` 为正在执行 |
+
+### 4. 查询、定时与停止
+
+下面列的是工具名和参数对象。时间均为北京时间，格式为 `yyyy-MM-dd HH:mm:ss`。`2099-12-30 08:59:40` 仅作格式示例。先预览实际时间，再核对批次和全部收藏。
+
+| 目的 | 工具 | 参数示例 |
+| --- | --- | --- |
+| 查看批次与收藏 | 依次调用 `list_batches`、`list_favorites` | 各传 `{}` |
+| 按关键词查课 | `search_courses` | `{"keyword":"哲学","page":1}` |
+| 离线预览，检查时间格式和剩余秒数 | `preview_schedule` | `{"target":"2099-12-30 08:59:40"}` |
+| 测试网络校时 | `test_clock` | `{}` |
+| 查看进度与逐门结果 | 依次调用 `get_status`、`get_results` | 各传 `{}` |
+
+**仅在准备执行真实操作时**，勾选桌面窗口的 **允许 MCP 控制**，并在 MCP 客户端开启逐次确认。下列调用均会改变客户端状态或校方系统中的数据。请用实际查询结果替换示例中的批次和课程编号。启用计划或立即开始会对当前批次的**全部收藏**发起选课，定时模式约在目标前 3 秒读取收藏。
+
+| 目的 | 工具 | 参数示例 |
+| --- | --- | --- |
+| 使用窗口里已填的凭据发起登录，在窗口完成验证码 | `request_login` | `{"confirm":true}` |
+| 使用 `list_batches` 返回的可选批次编号 | `select_batch` | `{"batchId":"批次编号","confirm":true}` |
+| 收藏 `search_courses` 最近一页中 `id` 对应的课程 | `add_favorite` | `{"courseId":"课程编号","confirm":true}` |
+| 切换模式，`rush` 为抢课，`scavenge` 为捡漏 | `set_mode` | `{"mode":"rush","confirm":true}` |
+| 启用一次定时 | `arm_schedule` | `{"target":"2099-12-30 08:59:40","confirm":true}` |
+| 取消等待中的计划，时间须与原计划一致 | `cancel_schedule` | `{"target":"2099-12-30 08:59:40","confirm":true}` |
+| 立即开始选课 | `start_selection` | `{"confirm":true}` |
+| 停止后续尝试，已发送的请求仍可能成功 | `stop_selection` | `{"confirm":true}` |
+
+启用定时后，用 `get_status` 核对 `state` 和 `target`。等待期间保持桌面程序运行，**关闭 MCP 不会取消已有计划，退出桌面程序会丢失计划**。遇到超时、断线或结果不明确时，先查状态和校方系统，避免重复提交。参数和权限速查见 [MCP 工具表](MCP.md#工具)。
+
+### 连接排查与隐私
+
+- **没有工具**：确认填写了实际的 EXE 路径和独立参数 `--mcp`，并保留完整发布目录。旧版程序需要更新。
+- **可以预览但查不到状态**：预览可离线完成。检查主窗口是否启用 MCP，两个进程是否在同一台 Windows 电脑、同一用户下运行。
+- **查询成功但控制被拒绝**：检查控制开关、`confirm` 是否为布尔值 `true`，以及是否已有任务在运行。等待中的计划用 `cancel_schedule`，执行中的任务用 `stop_selection`。
+- **保护账号与课程信息**：账号、密码和验证码只在桌面窗口填写。启用后，同一 Windows 用户下的其他程序也能访问管道。确认字段由调用方提供，请只连接可信客户端。详见 [安全说明](SECURITY.md)。
 
 ## 从设定到首发
 
